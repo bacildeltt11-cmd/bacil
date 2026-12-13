@@ -1,8 +1,9 @@
 .git
 .env
 .gitignore
+.vscode
 Dockerfile
-blueprint_project.md
+catatan
 vendor/
 .kilo
 *.log

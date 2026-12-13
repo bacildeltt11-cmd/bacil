@@ -1,0 +1,17 @@
+{
+    "files.exclude": {
+        "**/.git": true,
+        "**/.kilo": true,
+        "**/.vscode": true,
+        "**/vendor": true,
+        "**/.env": true,
+        "**/.env.example": true,
+        "**/.gitignore": true,
+        "**/.vercelignore": true,
+        "**/composer.json": true,
+        "**/composer.lock": true,
+        "**/Dockerfile": true,
+        "**/vercel.json": true,
+        "**/GEMINI.md": true
+    }
+}
