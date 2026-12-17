@@ -85,14 +85,18 @@ if (isset($_POST['simpan_database'])) {
     }
 
     // Sanitasi dan validasi data input barang
-    $nama   = sanitize_string($_POST['nama_barang'] ?? '');
-    $pcs    = filter_var($_POST['pcs_barang'] ?? 0, FILTER_VALIDATE_INT);
-    $ton    = filter_var($_POST['ton_barang'] ?? 0, FILTER_VALIDATE_FLOAT);
-    $vol    = sanitize_string($_POST['vol_barang'] ?? '');
+    $nama    = sanitize_string($_POST['nama_barang'] ?? '');
+    $pcs_raw = trim((string)($_POST['pcs_barang'] ?? ''));
+    $pcs     = ($pcs_raw === '') ? 0 : filter_var($pcs_raw, FILTER_VALIDATE_INT);
+    $ton     = filter_var($_POST['ton_barang'] ?? 0, FILTER_VALIDATE_FLOAT);
+    $vol     = sanitize_string($_POST['vol_barang'] ?? '');
 
     $errors = [];
     if (empty($nama)) {
         $errors[] = "Nama barang harus diisi";
+    }
+    if ($pcs === false || $pcs < 0) {
+        $errors[] = "PCS harus berupa angka bulat positif";
     }
     if ($ton === false || $ton < 0) {
         $errors[] = "Ton harus berupa angka positif yang valid";
@@ -136,6 +140,9 @@ if (isset($_POST['simpan_database'])) {
     updateDocument("master_barang", ["_id" => $masterObj->_id], [
         '$set' => ["pcs" => $available_pcs - $pcs]
     ]);
+
+    header("Location: input_muatan.php");
+    exit;
 }
 
 // ==========================================
@@ -153,14 +160,18 @@ if (isset($_POST['update_database'])) {
     }
 
     $id_edit = $_POST['id_edit'];
-    $nama   = sanitize_string($_POST['nama_barang'] ?? '');
-    $pcs    = filter_var($_POST['pcs_barang'] ?? 0, FILTER_VALIDATE_INT);
-    $ton    = filter_var($_POST['ton_barang'] ?? 0, FILTER_VALIDATE_FLOAT);
-    $vol    = sanitize_string($_POST['vol_barang'] ?? '');
+    $nama    = sanitize_string($_POST['nama_barang'] ?? '');
+    $pcs_raw = trim((string)($_POST['pcs_barang'] ?? ''));
+    $pcs     = ($pcs_raw === '') ? 0 : filter_var($pcs_raw, FILTER_VALIDATE_INT);
+    $ton     = filter_var($_POST['ton_barang'] ?? 0, FILTER_VALIDATE_FLOAT);
+    $vol     = sanitize_string($_POST['vol_barang'] ?? '');
 
     $errors = [];
     if (empty($nama)) {
         $errors[] = "Nama barang harus diisi";
+    }
+    if ($pcs === false || $pcs < 0) {
+        $errors[] = "PCS harus berupa angka bulat positif";
     }
     if ($ton === false || $ton < 0) {
         $errors[] = "Ton harus berupa angka positif yang valid";
@@ -416,7 +427,7 @@ $h = $h_obj ? (array)$h_obj : [];
                             <!-- Daftar dropdown autocomplete -->
                             <div id="dropdownBarang" class="dropdown-list"></div>
                         </div>
-                         <div class="field"><label>PCS</label><input type="number" name="pcs_barang" class="form-control" value="<?= $edit_data ? e($edit_data['pcs']) : '' ?>"></div>
+                         <div class="field"><label>PCS</label><input type="number" min="0" name="pcs_barang" class="form-control" value="<?= $edit_data ? e($edit_data['pcs']) : '' ?>"></div>
                          <div class="field"><label>Ton</label><input type="number" step="0.01" name="ton_barang" class="form-control" value="<?= $edit_data ? e($edit_data['ton']) : '' ?>" required></div>
                          <div class="field"><label>Volume</label><input type="text" name="vol_barang" class="form-control" value="<?= $edit_data ? (isset($edit_data['volume']) ? e($edit_data['volume']) : '') : '' ?>"></div>
 

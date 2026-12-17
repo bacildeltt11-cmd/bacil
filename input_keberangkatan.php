@@ -127,39 +127,124 @@ if (isset($_POST['simpan'])) {
     }
 }
 
-// Kode di bawah digunakan untuk memproses penambahan master data (kapal/jenis/nopol) langsung dari modal pop-up
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+// Helper untuk membangun URL redirect sambil mempertahankan parameter ?id= dan ?modal= opsional
+function keberangkatanUrl($edit_id, $modal = null) {
+    $params = [];
+    if ($edit_id) $params['id'] = $edit_id;
+    if ($modal) $params['modal'] = $modal;
+    return 'input_keberangkatan.php' . (!empty($params) ? '?' . http_build_query($params) : '');
+}
+
+// Helper untuk menambah data master unik (case-insensitive) tanpa duplikasi
+function insertUniqueMaster($collection, $field, $value) {
+    $existing = findOneDocument($collection, [
+        $field => new MongoDB\BSON\Regex('^' . preg_quote($value) . '$', 'i')
+    ]);
+    if ($existing) {
+        return false;
+    }
+    insertDocument($collection, [$field => $value]);
+    return true;
+}
+
+// Kode di bawah digunakan untuk memproses CRUD master data (kapal/jenis/nopol) langsung dari modal pop-up
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && (
+    isset($_POST['add_kapal']) || isset($_POST['add_jenis']) ||
+    isset($_POST['add_nopol']) || isset($_POST['edit_nopol']) || isset($_POST['delete_nopol'])
+)) {
+    if (!verify_csrf_token($_POST['csrf_token'] ?? '')) {
+        die("CSRF token validation failed");
+    }
+    if ($is_locked) {
+        $_SESSION['error'] = 'Akses ditolak karena jadwal keberangkatan belum dibuat oleh Boss.';
+        header("Location: " . keberangkatanUrl($edit_id));
+        exit;
+    }
+
     // Tambah master kapal
     if (isset($_POST['add_kapal'])) {
         $nama = sanitize_string($_POST['nama'] ?? '');
         if ($nama) {
-            insertDocument("master_kapal", ["nama" => $nama]);
-            $_SESSION['success'] = 'Kapal baru berhasil ditambahkan';
+            if (insertUniqueMaster("master_kapal", "nama", $nama)) {
+                $_SESSION['success'] = 'Kapal baru berhasil ditambahkan';
+            } else {
+                $_SESSION['error'] = "Kapal '$nama' sudah terdaftar.";
+            }
         }
-        $url = 'input_keberangkatan.php' . ($edit_id ? '?id=' . urlencode($edit_id) : '');
-        header("Location: $url");
+        header("Location: " . keberangkatanUrl($edit_id));
         exit;
     }
+
     // Tambah master jenis kendaraan
     if (isset($_POST['add_jenis'])) {
         $kode = sanitize_string($_POST['kode'] ?? '');
         if ($kode) {
-            insertDocument("master_jenis", ["kode" => $kode]);
-            $_SESSION['success'] = 'Jenis kendaraan baru berhasil ditambahkan';
+            if (insertUniqueMaster("master_jenis", "kode", $kode)) {
+                $_SESSION['success'] = 'Jenis kendaraan baru berhasil ditambahkan';
+            } else {
+                $_SESSION['error'] = "Jenis kendaraan '$kode' sudah terdaftar.";
+            }
         }
-        $url = 'input_keberangkatan.php' . ($edit_id ? '?id=' . urlencode($edit_id) : '');
-        header("Location: $url");
+        header("Location: " . keberangkatanUrl($edit_id));
         exit;
     }
+
     // Tambah master nomor polisi
     if (isset($_POST['add_nopol'])) {
-        $nopol = sanitize_string($_POST['nopol'] ?? '');
+        $nopol = strtoupper(sanitize_string($_POST['nopol'] ?? ''));
         if ($nopol) {
-            insertDocument("master_nopol", ["nopol" => $nopol]);
-            $_SESSION['success'] = 'Nomor polisi baru berhasil ditambahkan';
+            if (insertUniqueMaster("master_nopol", "nopol", $nopol)) {
+                $_SESSION['success'] = "Nomor polisi '$nopol' berhasil ditambahkan.";
+            } else {
+                $_SESSION['error'] = "Nomor polisi '$nopol' sudah terdaftar.";
+            }
+        } else {
+            $_SESSION['error'] = 'Nomor polisi tidak boleh kosong.';
         }
-        $url = 'input_keberangkatan.php' . ($edit_id ? '?id=' . urlencode($edit_id) : '');
-        header("Location: $url");
+        header("Location: " . keberangkatanUrl($edit_id, 'nopol'));
+        exit;
+    }
+
+    // Edit master nomor polisi
+    if (isset($_POST['edit_nopol'])) {
+        $nopol_id = trim($_POST['nopol_id'] ?? '');
+        $nopol = strtoupper(sanitize_string($_POST['nopol'] ?? ''));
+        if ($nopol_id && $nopol) {
+            try {
+                $oid = new MongoDB\BSON\ObjectId($nopol_id);
+                $dup = findOneDocument("master_nopol", [
+                    '_id' => ['$ne' => $oid],
+                    'nopol' => new MongoDB\BSON\Regex('^' . preg_quote($nopol) . '$', 'i')
+                ]);
+                if ($dup) {
+                    $_SESSION['error'] = "Nomor polisi '$nopol' sudah terdaftar.";
+                } else {
+                    updateDocument("master_nopol", ['_id' => $oid], ['$set' => ['nopol' => $nopol]]);
+                    $_SESSION['success'] = "Nomor polisi berhasil diperbarui menjadi '$nopol'.";
+                }
+            } catch (Exception $e) {
+                $_SESSION['error'] = 'ID nomor polisi tidak valid.';
+            }
+        } else {
+            $_SESSION['error'] = 'Nomor polisi tidak boleh kosong.';
+        }
+        header("Location: " . keberangkatanUrl($edit_id, 'nopol'));
+        exit;
+    }
+
+    // Hapus master nomor polisi
+    if (isset($_POST['delete_nopol'])) {
+        $nopol_id = trim($_POST['nopol_id'] ?? '');
+        if ($nopol_id) {
+            try {
+                $oid = new MongoDB\BSON\ObjectId($nopol_id);
+                deleteDocument("master_nopol", ['_id' => $oid]);
+                $_SESSION['success'] = 'Nomor polisi berhasil dihapus dari daftar master.';
+            } catch (Exception $e) {
+                $_SESSION['error'] = 'ID nomor polisi tidak valid.';
+            }
+        }
+        header("Location: " . keberangkatanUrl($edit_id, 'nopol'));
         exit;
     }
 }
@@ -176,10 +261,14 @@ $jeniss = [];
 foreach($master_jenis as $j) $jeniss[] = $j->kode;
 if(empty($jeniss)) { $jeniss = ['TB', 'TS']; }
 
-// Mengambil pilihan daftar master nomor polisi dari database
-$master_nopol = findDocuments("master_nopol", []);
+// Mengambil pilihan daftar master nomor polisi dari database (termasuk _id untuk keperluan Edit/Hapus)
+$master_nopol = findDocuments("master_nopol", [], ['sort' => ['nopol' => 1]]);
+$nopol_items = [];
 $nopols = [];
-foreach($master_nopol as $n) $nopols[] = $n->nopol;
+foreach($master_nopol as $n) {
+    $nopol_items[] = ['id' => (string)$n->_id, 'nopol' => $n->nopol];
+    $nopols[] = $n->nopol;
+}
 if(empty($nopols)) { $nopols = ['H 8454 QQ', 'H 1316 PH', 'H 1370 TA', 'H 8470 QQ', 'H 9773 BQ', 'H 8211 BA', 'AA 8519 OF', 'BA 9937 FU']; }
 
 // Menentukan teks tombol aksi secara dinamis
@@ -274,6 +363,30 @@ $button_label = $edit_id ? "Simpan Perubahan" : ($is_boss ? "Simpan Jadwal" : "S
         .btn-tambah:active { transform: translateY(0); }
         .select-group { display: flex; align-items: center; gap: 8px; }
         .select-group select { flex: 1; }
+        .btn-kelola {
+            background: #f1f5f9; color: #0a4dbf; padding: 6px 12px; border-radius: 8px;
+            font-size: 16px; font-weight: 700; border: 1px solid #cbd5e1; cursor: pointer;
+            transition: all 0.2s ease; line-height: 1.2; text-decoration: none;
+        }
+        .btn-kelola:hover { background: #e2e8f0; border-color: #0a4dbf; }
+        .nopol-crud-list {
+            max-height: 210px; overflow-y: auto; border: 1px solid #e2e8f0;
+            border-radius: 10px; background: #f8fafc; margin-top: 10px;
+        }
+        .nopol-crud-item {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 8px 12px; border-bottom: 1px solid #e2e8f0; gap: 8px; font-size: 14px;
+        }
+        .nopol-crud-item:last-child { border-bottom: none; }
+        .nopol-crud-actions { display: flex; gap: 6px; align-items: center; }
+        .btn-mini-edit, .btn-mini-del {
+            padding: 4px 9px; border-radius: 6px; font-size: 12px; font-weight: 600;
+            border: none; cursor: pointer;
+        }
+        .btn-mini-edit { background: #e0f2fe; color: #0369a1; }
+        .btn-mini-edit:hover { background: #bae6fd; }
+        .btn-mini-del { background: #fee2e2; color: #b91c1c; }
+        .btn-mini-del:hover { background: #fecaca; }
 
         @media (max-width: 900px) {
             .container { flex-direction: column; }
@@ -288,7 +401,13 @@ $button_label = $edit_id ? "Simpan Perubahan" : ($is_boss ? "Simpan Jadwal" : "S
     <div class="main-content">
         <!-- Memuat bar navigasi atas -->
         <?php include 'top_nav.php'; ?>
-        <?php if(isset($_SESSION['success'])){ echo '<div class="alert alert-success" style="padding:12px 20px; background:#d4edda; color:#155724; border-radius:8px; margin-bottom:20px; border:1px solid #c3e6cb;">'.$_SESSION['success'].'</div>'; unset($_SESSION['success']); } if(isset($_SESSION['error'])){ echo '<div class="alert alert-danger" style="padding:12px 20px; background:#f8d7da; color:#721c24; border-radius:8px; margin-bottom:20px; border:1px solid #f5c6cb;">'.$_SESSION['error'].'</div>'; unset($_SESSION['error']); } ?>
+        <?php
+        $flash_success = $_SESSION['success'] ?? null;
+        $flash_error = $_SESSION['error'] ?? null;
+        unset($_SESSION['success'], $_SESSION['error']);
+        if($flash_success){ echo '<div class="alert alert-success" style="padding:12px 20px; background:#d4edda; color:#155724; border-radius:8px; margin-bottom:20px; border:1px solid #c3e6cb;">'.e($flash_success).'</div>'; }
+        if($flash_error){ echo '<div class="alert alert-danger" style="padding:12px 20px; background:#f8d7da; color:#721c24; border-radius:8px; margin-bottom:20px; border:1px solid #f5c6cb;">'.$flash_error.'</div>'; }
+        ?>
         <div class="content-wrapper">
             <div class="container">
                 <!-- FORM INPUT DATA KEBERANGKATAN DI SISI KIRI -->
@@ -364,8 +483,9 @@ $button_label = $edit_id ? "Simpan Perubahan" : ($is_boss ? "Simpan Jadwal" : "S
                                     <?php endforeach; ?>
                                 </select>
                                 <a href="?modal=nopol<?= $edit_id ? "&id=" . e($edit_id) : '' ?>" class="btn-tambah" title="Tambah Nopol Baru">+</a>
+                                <a href="?modal=nopol<?= $edit_id ? "&id=" . e($edit_id) : '' ?>" class="btn-kelola" title="Kelola Nopol (Tambah, Edit, Hapus)">⚙️</a>
                             </div>
-                            <small style="color: var(--gray); font-size: 12px; display: block; margin-top: 4px;">Pilih nomor polisi dari daftar atau tambah yang baru.</small>
+                            <small style="color: var(--gray); font-size: 12px; display: block; margin-top: 4px;">Pilih nomor polisi dari daftar, atau klik + / ⚙️ untuk tambah, edit, dan hapus.</small>
                         </div>
 
                         <!-- Input Jam Berangkat -->
@@ -405,20 +525,20 @@ $button_label = $edit_id ? "Simpan Perubahan" : ($is_boss ? "Simpan Jadwal" : "S
 </div>
 
 <script>
-// Kode JavaScript untuk menutup modal dialog saat klik area luar atau tombol Escape
-function closeModal(e, overlay) {
-    if (e.target === overlay) {
-        overlay.style.opacity = '0';
-        setTimeout(() => { window.location.href = window.location.href.split('?')[0]; }, 200);
+// Menghapus parameter ?modal= dari URL saat modal ditutup tanpa menghilangkan ?id= jika sedang edit manifest
+function dismissMasterModal(modalId) {
+    const el = document.getElementById(modalId);
+    if (el) el.style.display = 'none';
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('modal')) {
+        url.searchParams.delete('modal');
+        window.history.replaceState({}, '', url.toString());
     }
 }
+
 document.addEventListener('keydown', function(e) {
     if (e.key === 'Escape') {
-        const overlays = document.querySelectorAll('.modal-overlay');
-        overlays.forEach(o => {
-            o.style.opacity = '0';
-            setTimeout(() => { window.location.href = window.location.href.split('?')[0]; }, 200);
-        });
+        ['modal-kapal', 'modal-jenis', 'modal-nopol'].forEach(dismissMasterModal);
     }
 });
 
@@ -434,24 +554,52 @@ document.addEventListener('DOMContentLoaded', function() {
         document.getElementById('modal-nopol').style.display = 'flex';
     }
 });
+
+function startEditNopol(id, nopol) {
+    document.getElementById('nopol-id-input').value = id;
+    document.getElementById('nopol-text-input').value = nopol;
+    document.getElementById('nopol-text-input').focus();
+    const submitBtn = document.getElementById('nopol-submit-btn');
+    submitBtn.name = 'edit_nopol';
+    submitBtn.textContent = 'Simpan Perubahan Nopol';
+    document.getElementById('nopol-cancel-edit').style.display = 'inline-block';
+}
+
+function resetNopolForm() {
+    document.getElementById('nopol-id-input').value = '';
+    document.getElementById('nopol-text-input').value = '';
+    const submitBtn = document.getElementById('nopol-submit-btn');
+    submitBtn.name = 'add_nopol';
+    submitBtn.textContent = 'Simpan Nopol';
+    document.getElementById('nopol-cancel-edit').style.display = 'none';
+}
+
+function filterNopolList(keyword) {
+    const q = keyword.toLowerCase();
+    document.querySelectorAll('.nopol-crud-item').forEach(function(row) {
+        const val = (row.getAttribute('data-nopol') || '').toLowerCase();
+        row.style.display = val.includes(q) ? 'flex' : 'none';
+    });
+}
 </script>
 
-<!-- MODAL FORM POPUP TAMBAH DATA MASTER -->
+<!-- MODAL FORM POPUP KELOLA DATA MASTER -->
 <!-- Modal Tambah Kapal Baru -->
-<div id="modal-kapal" class="modal-overlay" style="display:none;" onclick="if (event.target === this) this.style.display='none'">
+<div id="modal-kapal" class="modal-overlay" style="display:none;" onclick="if (event.target === this) dismissMasterModal('modal-kapal')">
     <div class="modal" onclick="event.stopImmediatePropagation()">
         <div class="modal-header">
             <h4>🚢 Tambah Kapal Baru</h4>
         </div>
         <div class="modal-body">
             <form method="POST" action="">
+                <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
                 <div class="form-group">
                     <label>Nama Kapal</label>
                     <input type="text" name="nama" class="form-control" placeholder="Contoh: KM. DHARMA FERRY IV" required>
                 </div>
                 <div class="modal-footer" style="padding-top: 10px; margin-top: 10px;">
                     <button type="submit" name="add_kapal" class="btn-modal-submit">Simpan Kapal</button>
-                    <a href="javascript:void(0)" onclick="document.getElementById('modal-kapal').style.display='none'" class="modal-close">Batal</a>
+                    <a href="javascript:void(0)" onclick="dismissMasterModal('modal-kapal')" class="modal-close">Batal</a>
                 </div>
             </form>
         </div>
@@ -459,43 +607,83 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 
 <!-- Modal Tambah Jenis Kendaraan Baru -->
-<div id="modal-jenis" class="modal-overlay" style="display:none;" onclick="if (event.target === this) this.style.display='none'">
+<div id="modal-jenis" class="modal-overlay" style="display:none;" onclick="if (event.target === this) dismissMasterModal('modal-jenis')">
     <div class="modal" onclick="event.stopImmediatePropagation()">
         <div class="modal-header">
             <h4>🚚 Tambah Jenis Kendaraan Baru</h4>
         </div>
         <div class="modal-body">
             <form method="POST" action="">
+                <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
                 <div class="form-group">
                     <label>Kode Jenis</label>
                     <input type="text" name="kode" class="form-control" placeholder="Contoh: TB / TS / LCT" required>
                 </div>
                 <div class="modal-footer" style="padding-top: 10px; margin-top: 10px;">
                     <button type="submit" name="add_jenis" class="btn-modal-submit">Simpan Jenis</button>
-                    <a href="javascript:void(0)" onclick="document.getElementById('modal-jenis').style.display='none'" class="modal-close">Batal</a>
+                    <a href="javascript:void(0)" onclick="dismissMasterModal('modal-jenis')" class="modal-close">Batal</a>
                 </div>
             </form>
         </div>
     </div>
 </div>
 
-<!-- Modal Tambah Nomor Polisi Baru -->
-<div id="modal-nopol" class="modal-overlay" style="display:none;" onclick="if (event.target === this) this.style.display='none'">
-    <div class="modal" onclick="event.stopImmediatePropagation()">
+<!-- Modal Kelola Nomor Polisi (CRUD: Tambah, Lihat, Edit, Hapus) -->
+<div id="modal-nopol" class="modal-overlay" style="display:none;" onclick="if (event.target === this) dismissMasterModal('modal-nopol')">
+    <div class="modal" style="width: 500px;" onclick="event.stopImmediatePropagation()">
         <div class="modal-header">
-            <h4>🚛 Tambah Nomor Polisi Baru</h4>
+            <h4>🚛 Kelola Master Nomor Polisi</h4>
         </div>
-        <div class="modal-body">
-            <form method="POST" action="">
-                <div class="form-group">
+        <div class="modal-body" style="padding: 22px 24px;">
+            <?php if ($flash_success): ?>
+                <div style="padding:10px 14px; background:#d4edda; color:#155724; border-radius:8px; margin-bottom:14px; font-size:13px; border:1px solid #c3e6cb;"><?= e($flash_success) ?></div>
+            <?php endif; ?>
+            <?php if ($flash_error): ?>
+                <div style="padding:10px 14px; background:#f8d7da; color:#721c24; border-radius:8px; margin-bottom:14px; font-size:13px; border:1px solid #f5c6cb;"><?= $flash_error ?></div>
+            <?php endif; ?>
+
+            <form method="POST" action="" class="modal-form">
+                <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
+                <input type="hidden" id="nopol-id-input" name="nopol_id" value="">
+                <div class="form-group" style="margin-bottom: 10px;">
                     <label>Nomor Polisi (Nopol)</label>
-                    <input type="text" name="nopol" class="form-control" placeholder="Contoh: H 1234 AB" required>
+                    <input type="text" id="nopol-text-input" name="nopol" class="form-control" placeholder="Contoh: H 1234 AB" required style="margin-bottom: 8px; text-transform: uppercase;">
                 </div>
-                <div class="modal-footer" style="padding-top: 10px; margin-top: 10px;">
-                    <button type="submit" name="add_nopol" class="btn-modal-submit">Simpan Nopol</button>
-                    <a href="javascript:void(0)" onclick="document.getElementById('modal-nopol').style.display='none'" class="modal-close">Batal</a>
+                <div style="display: flex; gap: 8px; margin-bottom: 14px;">
+                    <button type="submit" id="nopol-submit-btn" name="add_nopol" class="btn-modal-submit" style="flex: 1; padding: 11px; border: none; border-radius: 10px; font-size: 14px; font-weight: 700; color: #fff; background: linear-gradient(135deg, #0a4dbf 0%, #1e88e5 100%); cursor: pointer;">Simpan Nopol</button>
+                    <button type="button" id="nopol-cancel-edit" onclick="resetNopolForm()" style="display: none; padding: 11px 14px; border: none; border-radius: 10px; font-size: 13px; font-weight: 600; background: #e2e8f0; color: #475569; cursor: pointer;">Batal Edit</button>
                 </div>
             </form>
+
+            <div style="border-top: 1px solid #e2e8f0; padding-top: 12px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                    <strong style="font-size: 13px; color: #1e293b;">Daftar Nopol (<?= count($nopol_items) ?>)</strong>
+                    <input type="text" placeholder="Cari nopol..." oninput="filterNopolList(this.value)" style="padding: 6px 10px; font-size: 13px; border: 1px solid #cbd5e1; border-radius: 8px; width: 170px;">
+                </div>
+                <div class="nopol-crud-list">
+                    <?php if (empty($nopol_items)): ?>
+                        <div style="padding: 16px; text-align: center; color: #64748b; font-size: 13px;">Belum ada data master nopol.</div>
+                    <?php else: ?>
+                        <?php foreach ($nopol_items as $ni): ?>
+                        <div class="nopol-crud-item" data-nopol="<?= e($ni['nopol']) ?>">
+                            <span style="font-weight: 600; color: #0f172a;"><?= e($ni['nopol']) ?></span>
+                            <div class="nopol-crud-actions">
+                                <button type="button" class="btn-mini-edit" onclick='startEditNopol(<?= json_encode($ni["id"]) ?>, <?= json_encode($ni["nopol"]) ?>)'>✏️ Edit</button>
+                                <form method="POST" action="" style="display: inline; margin: 0;" onsubmit="return confirm('Hapus nomor polisi <?= e($ni['nopol']) ?> dari daftar master?')">
+                                    <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
+                                    <input type="hidden" name="nopol_id" value="<?= e($ni['id']) ?>">
+                                    <button type="submit" name="delete_nopol" class="btn-mini-del">🗑️ Hapus</button>
+                                </form>
+                            </div>
+                        </div>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
+                </div>
+            </div>
+
+            <div class="modal-footer" style="padding: 14px 0 0;">
+                <a href="javascript:void(0)" onclick="dismissMasterModal('modal-nopol')" class="modal-close">Tutup</a>
+            </div>
         </div>
     </div>
 </div>

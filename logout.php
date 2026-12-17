@@ -1,4 +1,7 @@
 <?php
+// Memuat koneksi MongoDB agar MongoDBSessionHandler aktif saat menghapus session di server
+require_once 'koneksi_mongodb.php';
+
 // Kode di bawah digunakan untuk memulai session jika belum aktif, agar data session bisa dibersihkan
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
