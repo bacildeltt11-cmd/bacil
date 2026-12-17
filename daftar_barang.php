@@ -67,11 +67,13 @@ if ($is_admin && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_b
         die("CSRF token validation failed");
     }
     $nama = sanitize_string($_POST['nama_barang'] ?? '');
-    $pcs  = intval($_POST['pcs'] ?? 0);
+    $pcs  = max(0, intval($_POST['pcs'] ?? 0));
     if (!empty($nama)) {
-        $existing = findOneDocument("master_barang", ['nama' => $nama]);
+        $existing = findOneDocument("master_barang", [
+            'nama' => new MongoDB\BSON\Regex('^' . preg_quote($nama) . '$', 'i')
+        ]);
         if ($existing) {
-            updateDocument("master_barang", ['nama' => $nama], ['$set' => ['pcs' => $pcs]]);
+            updateDocument("master_barang", ['_id' => $existing->_id], ['$set' => ['pcs' => $pcs]]);
             $_SESSION['success_msg'] = "PCS untuk barang '$nama' berhasil diubah.";
         } else {
             $_SESSION['error'] = "Barang tidak ditemukan untuk diedit.";
@@ -266,18 +268,26 @@ document.querySelectorAll('.edit').forEach(function(btn) {
         var form = document.getElementById('edit_form');
         if (!modal || !form) return;
         form.querySelector('input[name="nama_barang"]').value = nama;
-        form.querySelector('input[name="pcs"]').value = pcs;
+        var pcsInput = form.querySelector('input[name="pcs"]');
+        pcsInput.value = pcs;
         modal.style.display = 'flex';
+        setTimeout(function() { pcsInput.focus(); pcsInput.select(); }, 50);
     });
 });
 
-// Handler JavaScript untuk menutup modal edit
+// Handler JavaScript untuk menutup modal edit (tombol Batal atau Escape)
 var closeBtn = document.getElementById('edit_close');
 if (closeBtn) {
     closeBtn.addEventListener('click', function(){
         document.getElementById('edit_modal').style.display = 'none';
     });
 }
+document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape') {
+        var modal = document.getElementById('edit_modal');
+        if (modal) modal.style.display = 'none';
+    }
+});
 
 // Handler JavaScript untuk fitur pencarian realtime daftar barang
 document.getElementById('search-barang')?.addEventListener('input', function(e){
