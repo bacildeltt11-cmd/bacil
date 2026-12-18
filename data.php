@@ -21,16 +21,19 @@ if (!isset($_SESSION['login_rifqy'])) {
 $filter = [];
 
 // Kode di bawah digunakan untuk menyaring data manifest berdasarkan pencarian nama kapal (case-insensitive regex)
-if (!empty($_GET['kapal'])) {
+if (!empty($_GET['kapal']) && is_scalar($_GET['kapal'])) {
     $kapal = sanitize_string($_GET['kapal']);
-    $filter['kapal'] = new MongoDB\BSON\Regex($kapal, 'i');
+    if ($kapal !== '' && $kapal !== false) {
+        $filter['kapal'] = new MongoDB\BSON\Regex(preg_quote($kapal, '/'), 'i');
+    }
 }
 
 // Kode di bawah digunakan untuk menyaring data manifest berdasarkan nomor polisi kendaraan
-if (!empty($_GET['nopol'])) {
+if (!empty($_GET['nopol']) && is_scalar($_GET['nopol'])) {
     $nopol = sanitize_string($_GET['nopol']);
-    $nopol_escaped = preg_quote($nopol, '/');
-    $filter['nopol'] = new MongoDB\BSON\Regex($nopol_escaped, 'i');
+    if ($nopol !== '' && $nopol !== false) {
+        $filter['nopol'] = new MongoDB\BSON\Regex(preg_quote($nopol, '/'), 'i');
+    }
 }
 
 // Kode di bawah digunakan untuk menyaring data manifest berdasarkan rentang tanggal mulai dan tanggal selesai
@@ -73,6 +76,16 @@ if (!empty($_GET['tgl_mulai']) && !empty($_GET['tgl_selesai'])) {
         <?php include 'top_nav.php'; ?>
         
         <div class="content-wrapper">
+            <?php
+            if (isset($_SESSION['success'])) {
+                echo '<div class="alert alert-success" role="status">' . format_flash($_SESSION['success']) . '</div>';
+                unset($_SESSION['success']);
+            }
+            if (isset($_SESSION['error'])) {
+                echo '<div class="alert alert-danger" role="alert">' . format_flash($_SESSION['error']) . '</div>';
+                unset($_SESSION['error']);
+            }
+            ?>
             <div class="container">
                 <h3 class="header-title">📜 Riwayat Manifest Cargo</h3>
                 
@@ -129,19 +142,28 @@ if (!empty($_GET['tgl_mulai']) && !empty($_GET['tgl_selesai'])) {
                             if(count($docs) > 0) {
                                 foreach($docs as $row_obj) {
                                     $row = (array)$row_obj;
-                                    $id_str = (string)$row['_id'];
+                                    $id_str = (string)($row['_id'] ?? '');
+                                    $row_status = (string)($row['status'] ?? 'Menunggu');
+                                    $row_selesai = $row_status === 'Selesai';
                             ?>
                             <tr>
                                 <td><?= $no++; ?></td>
                                 <!-- Menampilkan format tanggal Indonesia -->
-                                <td><?= tgl_indo($row['tanggal']); ?></td>
-                                <td><strong><?= e($row['kapal']); ?></strong></td>
-                                <td><span style="background:#f1f5f9; padding:3px 8px; border-radius:6px; font-weight:600;"><?= e($row['nopol']); ?></span></td>
-                                <td><?= e($row['tujuan']); ?></td>
-                                <td><?= e($row['jam']); ?></td>
+                                <td><?= e(tgl_indo($row['tanggal'] ?? '')); ?></td>
+                                <td>
+                                    <strong><?= e($row['kapal'] ?? ''); ?></strong>
+                                    <span style="display:inline-block;margin-left:6px;padding:2px 8px;border-radius:20px;font-size:11px;font-weight:700;<?= $row_selesai ? 'background:#dcfce7;color:#15803d;border:1px solid #bbf7d0;' : 'background:#fef3c7;color:#b45309;border:1px solid #fde68a;' ?>"><?= $row_selesai ? 'Selesai' : 'Menunggu' ?></span>
+                                </td>
+                                <td><span style="background:#f1f5f9; padding:3px 8px; border-radius:6px; font-weight:600;"><?= e($row['nopol'] ?? ''); ?></span></td>
+                                <td><?= e($row['tujuan'] ?? ''); ?></td>
+                                <td><?= e($row['jam'] ?? ''); ?></td>
                                 <td>
                                     <!-- Tombol untuk membuka pratinjau dan mencetak arsip manifest -->
+                                    <?php if ($id_str !== ''): ?>
                                     <a href="preview_manifest_lama.php?id=<?= e($id_str); ?>" class="btn-pill btn-pill-view">📄 Lihat / Cetak</a>
+                                    <?php else: ?>
+                                    <span style="color:#94a3b8;">-</span>
+                                    <?php endif; ?>
                                 </td>
                             </tr>
                             <?php 

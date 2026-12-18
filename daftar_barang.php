@@ -30,32 +30,54 @@ $is_admin = !$is_boss;
 if ($is_admin && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add_barang'])) {
     // Memverifikasi token CSRF demi keamanan request form
     if (!verify_csrf_token($_POST['csrf_token'] ?? '')) {
-        die("CSRF token validation failed");
+        $_SESSION['error'] = 'Sesi keamanan tidak valid. Silakan muat ulang halaman.';
+        header("Location: daftar_barang.php");
+        exit;
     }
-    $nama = sanitize_string($_POST['nama_barang'] ?? '');
-    $pcs = intval($_POST['pcs'] ?? 0);
-    if (!empty($nama)) {
-        // Cek apakah nama barang sudah ada di master_barang
-        $exist = findOneDocument("master_barang", ['nama' => $nama]);
+    $nama = sanitize_string($_POST['nama_barang'] ?? '', 100);
+    $pcs = filter_var($_POST['pcs'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+    if ($nama === '' || $nama === false) {
+        $_SESSION['error'] = 'Nama barang tidak boleh kosong (maksimal 100 karakter).';
+    } elseif ($pcs === false) {
+        $_SESSION['error'] = 'Jumlah PCS harus berupa angka bulat 0 atau lebih.';
+    } else {
+        // Cek apakah nama barang sudah ada di master_barang (tidak membedakan huruf besar/kecil)
+        $exist = findOneDocument("master_barang", [
+            'nama' => new MongoDB\BSON\Regex('^' . preg_quote($nama, '/') . '$', 'i')
+        ]);
         if (!$exist) {
-            insertDocument("master_barang", ['nama' => $nama, 'pcs' => $pcs]);
-            $_SESSION['success_msg'] = 'Daftar barang berhasil ditambahkan';
+            try {
+                insertDocument("master_barang", ['nama' => $nama, 'pcs' => (int)$pcs]);
+                $_SESSION['success_msg'] = 'Daftar barang berhasil ditambahkan';
+            } catch (\Throwable $e) {
+                error_log("Gagal menambah barang: " . $e->getMessage());
+                $_SESSION['error'] = 'Gagal menambahkan barang ke database.';
+            }
         } else {
             $_SESSION['error'] = 'Barang sudah terdaftar.';
         }
-    } else {
-        $_SESSION['error'] = 'Nama barang tidak boleh kosong.';
     }
     header("Location: daftar_barang.php");
     exit;
 }
 
-// Kode di bawah digunakan untuk memproses penghapusan barang dari master (hanya role Admin/Operator)
-if ($is_admin && isset($_GET['hapus'])) {
-    $nama = sanitize_string($_GET['hapus']);
-    if (!empty($nama)) {
-        deleteDocument("master_barang", ['nama' => $nama]);
-        $_SESSION['success_msg'] = 'Barang berhasil dihapus dari daftar.';
+// Kode di bawah digunakan untuk memproses penghapusan barang dari master via POST + CSRF
+if ($is_admin && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_barang'])) {
+    if (!verify_csrf_token($_POST['csrf_token'] ?? '')) {
+        $_SESSION['error'] = 'Sesi keamanan tidak valid. Silakan muat ulang halaman.';
+        header("Location: daftar_barang.php");
+        exit;
+    }
+    $nama = sanitize_string($_POST['nama_barang'] ?? '', 100);
+    if ($nama !== '' && $nama !== false) {
+        $deleted = deleteDocument("master_barang", ['nama' => $nama]);
+        if ($deleted > 0) {
+            $_SESSION['success_msg'] = 'Barang berhasil dihapus dari daftar.';
+        } else {
+            $_SESSION['error'] = 'Barang tidak ditemukan atau sudah dihapus.';
+        }
+    } else {
+        $_SESSION['error'] = 'Nama barang tidak valid.';
     }
     header("Location: daftar_barang.php");
     exit;
@@ -64,7 +86,9 @@ if ($is_admin && isset($_GET['hapus'])) {
 // Kode di bawah digunakan untuk memproses pengubahan (update) jumlah PCS stok master barang
 if ($is_admin && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_barang'])) {
     if (!verify_csrf_token($_POST['csrf_token'] ?? '')) {
-        die("CSRF token validation failed");
+        $_SESSION['error'] = 'Sesi keamanan tidak valid. Silakan muat ulang halaman.';
+        header("Location: daftar_barang.php");
+        exit;
     }
     $nama = sanitize_string($_POST['nama_barang'] ?? '');
     $pcs  = max(0, intval($_POST['pcs'] ?? 0));
@@ -78,20 +102,13 @@ if ($is_admin && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_b
         } else {
             $_SESSION['error'] = "Barang tidak ditemukan untuk diedit.";
         }
-    } else {
-        $_SESSION['error'] = "Nama barang tidak boleh kosong.";
     }
     header("Location: daftar_barang.php");
     exit;
 }
 
-// Mengambil data barang jika admin meminta form edit via URL
-$edit_data = null;
-if ($is_admin && isset($_GET['edit'])) {
-    $edit_nama = sanitize_string($_GET['edit']);
-    $edit_obj = findOneDocument("master_barang", ['nama' => $edit_nama]);
-    if ($edit_obj) $edit_data = (array)$edit_obj;
-}
+// Memastikan master barang default sudah tersimpan di database bila masih kosong
+ensureDefaultMasterBarang();
 
 // Kode di bawah digunakan untuk mengambil semua master barang dari MongoDB terurut abjad
 $docs = findDocuments("master_barang", [], ['sort' => ['nama' => 1]]);
@@ -99,15 +116,7 @@ $barang_list = [];
 foreach ($docs as $d) {
     $arr = (array)$d;
     if (!empty($arr['nama'])) {
-        $barang_list[] = ['nama' => $arr['nama'], 'pcs' => $arr['pcs'] ?? 0];
-    }
-}
-
-// Menyediakan daftar nama default jika database masih dalam kondisi awal kosong
-if (empty($barang_list)) {
-    $default_names = ["Alpukat","Apel","Bawang Putih","Bawang Goreng","Bombay","Brambang","Cabe","Emping","Garam","Gula","Jipan","Kacang Hijau","Kacang Tanah","Kemiri","Kentang","Kertas","Ketan","Kol","Krupuk","Kunir","Mangga","Plastik","Rempah","Salak","Sawi","Telur","Tomat","Terong","Wortel","Trasi","Kurma","Keluak","Kacang kupas"];
-    foreach ($default_names as $name) {
-        $barang_list[] = ['nama' => $name, 'pcs' => 0];
+        $barang_list[] = ['nama' => (string)$arr['nama'], 'pcs' => (int)($arr['pcs'] ?? 0)];
     }
 }
 ?>
@@ -120,14 +129,22 @@ if (empty($barang_list)) {
     <!-- Memuat file style CSS -->
     <link rel="stylesheet" href="style.css">
     <style>
-        .barang-tag {background: linear-gradient(135deg, #e0f0ff, #c3d9f0);color:#0a4dbf;padding:8px 16px;border-radius:999px;font-size:14px;font-weight:600;display:inline-flex;align-items:center;gap:8px;box-shadow:0 1px 3px rgba(0,0,0,0.1);transition:transform 0.2s;}
-        .barang-tag:hover {transform:translateY(-1px);}
-        .barang-tag .del {color:#e53935;font-weight:900;font-size:16px;text-decoration:none;line-height:1;margin-left:4px;}
-        .barang-tag .del:hover {color:#c62828;}
-        .container-barang {background:#fff;padding:24px;border-radius:16px;border:1px solid var(--border-color);margin-top:20px;}
-        .success-popup {position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:#d4edda;color:#155724;padding:22px 35px;border-radius:14px;box-shadow:0 15px 40px rgba(0,0,0,0.25);z-index:9999;text-align:center;font-size:17px;font-weight:700;border:3px solid #c3e6cb;min-width:280px;}
-        .success-popup .check {font-size:28px;display:block;margin-bottom:6px;}
-        .del {color:#e53935;font-weight:900;font-size:16px;text-decoration:none;}
+        .container-barang { background:#fff; padding:24px; border-radius:16px; border:1px solid var(--border-color); margin-top:20px; box-shadow:0 4px 18px rgba(10,77,191,0.04); }
+        .barang-toolbar { display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; flex-wrap:wrap; gap:12px; }
+        .barang-toolbar h4 { margin:0; color:var(--primary-blue); font-size:16px; }
+        .search-box-wrap { position:relative; max-width:320px; width:100%; }
+        .search-box-wrap .form-control { padding-left:38px; border-radius:20px; }
+        .search-box-wrap .search-icon { position:absolute; left:13px; top:50%; transform:translateY(-50%); color:#888; font-size:14px; pointer-events:none; }
+        .barang-table th, .barang-table td { text-align:left; }
+        .barang-table th:last-child, .barang-table td:last-child { text-align:center; }
+        .barang-table .pcs-badge { background:#f1f5f9; padding:4px 10px; border-radius:6px; font-weight:700; display:inline-block; }
+        .inline-form { display:inline-flex; margin:0; }
+        .add-barang-box { background:#fff8e1; border-left:5px solid #ff9800; padding:18px 20px; border-radius:12px; margin-bottom:20px; }
+        .add-barang-box strong { color:#e65100; font-size:15px; }
+        .add-barang-form { margin-top:12px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+        .add-barang-form .form-control { flex:1; min-width:140px; }
+        .add-barang-form .btn { min-width:160px; }
+        .empty-search-msg { color:#888; text-align:center; padding:20px; }
     </style>
 </head>
 <body>
@@ -142,25 +159,25 @@ if (empty($barang_list)) {
     <?php
     // Menampilkan pesan error jika ada
     if (isset($_SESSION['error'])) {
-        echo '<div class="alert alert-danger" style="margin: 15px 0; padding:12px 20px; background:#f8d7da; color:#721c24; border-radius:8px; border:1px solid #f5c6cb;">' . $_SESSION['error'] . '</div>';
+        echo '<div class="alert alert-danger" role="alert">' . format_flash($_SESSION['error']) . '</div>';
         unset($_SESSION['error']);
     }
     // Menampilkan notifikasi popup jika operasi penambahan/pengubahan sukses
     if (isset($_SESSION['success_msg'])) {
-        echo '<script>window.__barangSuccess = ' . json_encode($_SESSION['success_msg']) . ';</script>';
+        echo '<script>window.__barangSuccess = ' . json_encode($_SESSION['success_msg'], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) . ';</script>';
         unset($_SESSION['success_msg']);
     }
     ?>
-    
+
     <!-- Kotak Form Tambah Barang Baru khusus untuk role Admin -->
     <?php if ($is_admin): ?>
-    <div class="add-barang-box" style="background:#fff8e1; border-left:5px solid #ff9800; padding:18px 20px; border-radius:12px; margin-bottom:20px;">
-        <strong style="color:#e65100; font-size: 15px;">➕ Tambah Barang Baru</strong>
-        <form method="POST" class="add-barang-form" style="margin-top:12px; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
-            <input type="hidden" name="csrf_token" value="<?php echo e($_SESSION['csrf_token']); ?>">
-            <input type="text" name="nama_barang" class="form-control" placeholder="Contoh: Durian, Jeruk, dll" required autocomplete="off" style="flex:2; min-width:180px;">
-            <input type="number" name="pcs" class="form-control" placeholder="PCS (angka)" min="0" required style="flex:1; min-width:110px;">
-            <button type="submit" name="add_barang" class="btn btn-primary" style="min-width:140px;">+ Tambah ke Daftar</button>
+    <div class="add-barang-box">
+        <strong>➕ Tambah Barang Baru</strong>
+        <form method="POST" class="add-barang-form">
+            <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
+            <input type="text" name="nama_barang" class="form-control" placeholder="Contoh: Durian, Jeruk, dll" maxlength="100" required autocomplete="off">
+            <input type="number" name="pcs" class="form-control" placeholder="PCS (angka)" min="0" step="1" required inputmode="numeric" style="max-width:150px;">
+            <button type="submit" name="add_barang" class="btn btn-primary">+ Tambah ke Daftar</button>
         </form>
         <small style="color:#856404; display:block; margin-top:8px; font-size:12px;">Admin dapat menambahkan nama barang baru yang akan tersedia untuk dipilih saat input muatan.</small>
     </div>
@@ -170,41 +187,45 @@ if (empty($barang_list)) {
         <strong>Mode Monitoring (Boss)</strong> — Daftar ini hanya untuk dilihat. Penambahan barang baru hanya dapat dilakukan oleh Admin.
     </div>
     <?php endif; ?>
-    
+
     <!-- Kontainer tabel daftar master barang -->
     <div class="container-barang">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; flex-wrap:wrap; gap:12px;">
-            <h4 style="margin:0; color:#0a4dbf; font-size: 16px;">Daftar Barang yang Tersedia (<?php echo count($barang_list); ?>)</h4>
+        <div class="barang-toolbar">
+            <h4>Daftar Barang yang Tersedia (<?= count($barang_list) ?>)</h4>
             <!-- Input pencarian barang secara realtime (JS live filter) -->
-            <div style="position:relative; max-width:320px; width:100%;">
-                <input type="text" id="search-barang" class="form-control" placeholder="Cari nama barang..." style="padding-left:35px; width:100%; box-sizing:border-box; border-radius:20px;">
-                <span style="position:absolute; left:12px; top:50%; transform:translateY(-50%); color:#888; font-size:14px;">🔍</span>
+            <div class="search-box-wrap">
+                <span class="search-icon">🔍</span>
+                <input type="text" id="search-barang" class="form-control" placeholder="Cari nama barang..." autocomplete="off">
             </div>
         </div>
-        
+
         <?php if (!empty($barang_list)): ?>
         <div class="table-scroll-hint"><span class="hint-icon">👈</span> Geser tabel ke samping untuk melihat data lengkap <span class="hint-icon">👉</span></div>
         <div class="table-wrapper">
-        <table id="barang-table" class="barang-table" style="width:100%; border-collapse:collapse;">
+        <table id="barang-table" class="table-custom barang-table">
             <thead>
-                <tr style="background:#f0f4f8;">
-                    <th style="padding:12px 14px; text-align:left;">Nama Barang</th>
-                    <th style="padding:12px 14px; text-align:left;">PCS</th>
-                    <?php if ($is_admin): ?><th style="padding:12px 14px; text-align:center;">Aksi</th><?php endif; ?>
+                <tr>
+                    <th>Nama Barang</th>
+                    <th>PCS</th>
+                    <?php if ($is_admin): ?><th>Aksi</th><?php endif; ?>
                 </tr>
             </thead>
             <tbody>
                 <?php foreach ($barang_list as $item): ?>
-                <tr data-name="<?php echo htmlspecialchars(strtolower($item['nama'])); ?>">
-                    <td style="padding:12px 14px; border-bottom:1px solid #eee; font-weight:600;"><?php echo e($item['nama']); ?></td>
-                    <td style="padding:12px 14px; border-bottom:1px solid #eee;"><span style="background:#f1f5f9; padding:4px 10px; border-radius:6px; font-weight:700;"><?php echo e($item['pcs']); ?></span></td>
+                <tr data-name="<?= e(strtolower($item['nama'])) ?>">
+                    <td style="font-weight:600;"><?= e($item['nama']) ?></td>
+                    <td><span class="pcs-badge"><?= e($item['pcs']) ?></span></td>
                     <?php if ($is_admin): ?>
-                    <td style="padding:10px 14px; border-bottom:1px solid #eee; text-align:center;">
+                    <td>
                         <div class="action-btn-group">
                             <!-- Tombol membuka modal edit stok PCS barang -->
-                            <a href="javascript:void(0);" class="btn-pill btn-pill-edit edit" data-nama="<?php echo e($item['nama']); ?>" data-pcs="<?php echo e($item['pcs']); ?>" title="Edit PCS">✏️ Edit</a>
-                            <!-- Tombol menghapus barang dari master list -->
-                            <a href="?hapus=<?php echo urlencode($item['nama']); ?>" class="btn-pill btn-pill-del del" title="Hapus Barang" onclick="return confirm('Hapus \'<?php echo e($item['nama']); ?>\' dari daftar?')">🗑️ Hapus</a>
+                            <button type="button" class="btn-pill btn-pill-edit btn-edit-barang" data-nama="<?= e($item['nama']) ?>" data-pcs="<?= e($item['pcs']) ?>" title="Edit PCS">✏️ Edit</button>
+                            <!-- Form hapus barang dari master list (POST + CSRF) -->
+                            <form method="POST" class="inline-form delete-barang-form" data-nama="<?= e($item['nama']) ?>">
+                                <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
+                                <input type="hidden" name="nama_barang" value="<?= e($item['nama']) ?>">
+                                <button type="submit" name="delete_barang" value="1" class="btn-pill btn-pill-del" title="Hapus Barang">🗑️ Hapus</button>
+                            </form>
                         </div>
                     </td>
                     <?php endif; ?>
@@ -220,25 +241,26 @@ if (empty($barang_list)) {
 
     <!-- Modal Popup Form Edit Stok PCS Barang -->
     <?php if ($is_admin): ?>
-    <div id="edit_modal" class="modal-overlay" style="display:none;" onclick="if (event.target === this) this.style.display='none'">
-        <div class="modal" onclick="event.stopImmediatePropagation()">
+    <div id="edit_modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="edit_modal_title">
+        <div class="modal">
             <div class="modal-header">
-                <h4>✏️ Edit Stok Barang</h4>
+                <h4 id="edit_modal_title">✏️ Edit Stok Barang</h4>
+                <button type="button" class="modal-close-x" id="edit_modal_x" aria-label="Tutup modal">✕</button>
             </div>
             <div class="modal-body">
                 <form id="edit_form" method="POST">
-                    <input type="hidden" name="csrf_token" value="<?php echo e($_SESSION['csrf_token']); ?>">
+                    <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
                     <div class="form-group">
-                        <label>Nama Barang</label>
-                        <input type="text" name="nama_barang" class="form-control" placeholder="Nama Barang" value="" required readonly style="background:#f1f5f9;">
+                        <label for="edit_nama_barang">Nama Barang</label>
+                        <input type="text" id="edit_nama_barang" name="nama_barang" class="form-control" placeholder="Nama Barang" value="" required readonly>
                     </div>
                     <div class="form-group">
-                        <label>Jumlah PCS</label>
-                        <input type="number" name="pcs" class="form-control" placeholder="PCS (angka)" min="0" required value="">
+                        <label for="edit_pcs">Jumlah PCS</label>
+                        <input type="number" id="edit_pcs" name="pcs" class="form-control" placeholder="PCS (angka)" min="0" step="1" inputmode="numeric" required value="">
                     </div>
-                    <div style="display:flex; gap:10px; margin-top:20px;">
-                        <button type="submit" name="update_barang" class="btn btn-primary" style="flex:1;">Simpan Perubahan</button>
-                        <button type="button" id="edit_close" class="btn btn-secondary">Batal</button>
+                    <div class="modal-actions">
+                        <button type="submit" name="update_barang" class="btn btn-primary">Simpan Perubahan</button>
+                        <button type="button" id="edit_close" class="modal-close-btn">Batal</button>
                     </div>
                 </form>
             </div>
@@ -250,23 +272,34 @@ if (empty($barang_list)) {
 </div>
 
 <script>
-// Kode JavaScript di bawah digunakan untuk memunculkan notifikasi popup sukses aksi
+// Menampilkan popup sukses dengan aman (tanpa innerHTML untuk pesan)
 function showSuccessPopup(message) {
     var popup = document.createElement('div');
     popup.className = 'success-popup';
-    popup.innerHTML = '<span class="check">✅</span>' + message;
+    popup.setAttribute('role', 'status');
+    var check = document.createElement('span');
+    check.className = 'check';
+    check.textContent = '✅';
+    var text = document.createElement('span');
+    text.textContent = message;
+    popup.appendChild(check);
+    popup.appendChild(text);
     document.body.appendChild(popup);
-    setTimeout(function(){ if(popup && popup.parentNode){ popup.parentNode.removeChild(popup); } }, 2000);
+    setTimeout(function () {
+        if (popup && popup.parentNode) popup.parentNode.removeChild(popup);
+    }, 2000);
 }
 
-// Handler JavaScript untuk tombol edit: mengisi data form modal dan menampilkannya
-document.querySelectorAll('.edit').forEach(function(btn) {
-    btn.addEventListener('click', function(e) {
-        var nama = this.getAttribute('data-nama');
-        var pcs = this.getAttribute('data-pcs');
-        var modal = document.getElementById('edit_modal');
-        var form = document.getElementById('edit_form');
-        if (!modal || !form) return;
+// Pengelolaan modal edit stok
+(function () {
+    var modal = document.getElementById('edit_modal');
+    if (!modal) return;
+    var form = document.getElementById('edit_form');
+    var lastFocused = null;
+
+    function openModal(nama, pcs, trigger) {
+        if (!form) return;
+        lastFocused = trigger || document.activeElement;
         form.querySelector('input[name="nama_barang"]').value = nama;
         var pcsInput = form.querySelector('input[name="pcs"]');
         pcsInput.value = pcs;
@@ -290,32 +323,42 @@ document.addEventListener('keydown', function(e) {
 });
 
 // Handler JavaScript untuk fitur pencarian realtime daftar barang
-document.getElementById('search-barang')?.addEventListener('input', function(e){
-    const searchTerm = e.target.value.toLowerCase();
-    const rows = document.querySelectorAll('#barang-table tbody tr');
-    let hasVisible = false;
-    rows.forEach(row => {
-        const name = row.getAttribute('data-name');
-        if(name.includes(searchTerm)) { row.style.display = ''; hasVisible = true; }
-        else { row.style.display = 'none'; }
-    });
-    let emptyMsg = document.getElementById('empty-search-msg');
-    if(!hasVisible && searchTerm !== '') {
-        if(!emptyMsg) {
-            emptyMsg = document.createElement('p');
-            emptyMsg.id = 'empty-search-msg';
-            emptyMsg.style.color = '#888';
-            emptyMsg.style.width = '100%';
-            emptyMsg.style.textAlign = 'center';
-            emptyMsg.style.marginTop = '20px';
+(function () {
+    var searchInput = document.getElementById('search-barang');
+    if (!searchInput) return;
+    searchInput.addEventListener('input', function (e) {
+        var searchTerm = e.target.value.toLowerCase();
+        var table = document.getElementById('barang-table');
+        if (!table) return;
+        var rows = table.querySelectorAll('tbody tr');
+        var hasVisible = false;
+        rows.forEach(function (row) {
+            var name = row.getAttribute('data-name') || '';
+            if (name.includes(searchTerm)) {
+                row.style.display = '';
+                hasVisible = true;
+            } else {
+                row.style.display = 'none';
+            }
+        });
+        var emptyMsg = document.getElementById('empty-search-msg');
+        if (!hasVisible && searchTerm !== '') {
+            if (!emptyMsg) {
+                emptyMsg = document.createElement('p');
+                emptyMsg.id = 'empty-search-msg';
+                emptyMsg.className = 'empty-search-msg';
+                table.parentNode.parentNode.appendChild(emptyMsg);
+            }
             emptyMsg.textContent = 'Barang "' + e.target.value + '" tidak ditemukan.';
-            document.getElementById('barang-table').parentNode.appendChild(emptyMsg);
-        } else { emptyMsg.textContent = 'Barang "' + e.target.value + '" tidak ditemukan.'; emptyMsg.style.display = 'block'; }
-    } else if(emptyMsg) { emptyMsg.style.display = 'none'; }
-});
+            emptyMsg.style.display = 'block';
+        } else if (emptyMsg) {
+            emptyMsg.style.display = 'none';
+        }
+    });
+})();
 
 if (window.__barangSuccess) {
-    setTimeout(function(){ showSuccessPopup(window.__barangSuccess); }, 350);
+    setTimeout(function () { showSuccessPopup(window.__barangSuccess); }, 350);
 }
 </script>
 </body>

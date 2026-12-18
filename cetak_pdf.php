@@ -27,14 +27,20 @@ use Dompdf\Options;
 
 // Kode di bawah digunakan untuk menangkap dan memvalidasi format ID Manifest (ObjectId MongoDB 24-karakter hex)
 $id = $_GET['id'] ?? '';
-if (!$id || !preg_match('/^[a-f0-9]{24}$/', $id)) {
+if (!is_string($id) || !is_valid_object_id($id)) {
+    if (ob_get_level() > 0) ob_end_clean();
+    http_response_code(400);
     die("ID Manifest tidak valid.");
 }
 
 try {
     // Kode di bawah digunakan untuk mengambil data header manifest dari MongoDB berdasarkan ID
     $h_obj = findOneDocument("manifest", ['_id' => new MongoDB\BSON\ObjectId($id)]);
-    if (!$h_obj) die("Data manifest tidak ditemukan.");
+    if (!$h_obj) {
+        ob_end_clean();
+        http_response_code(404);
+        die("Data manifest tidak ditemukan.");
+    }
     $h = (array)$h_obj;
 
     // Kode di bawah digunakan untuk mengambil semua daftar barang muatan yang terkait dengan manifest ini
@@ -113,12 +119,15 @@ try {
     }
 
     // Kode di bawah digunakan untuk memprioritaskan total ton manual jika diisi, jika tidak maka memakai hitungan sistem
-    $final_ton = (isset($h['total_ton_manual']) && $h['total_ton_manual'] != '0' && $h['total_ton_manual'] != '') ? $h['total_ton_manual'] : $total_ton;
+    $manual_ton = $h['total_ton_manual'] ?? '';
+    $final_ton = (is_numeric($manual_ton) && (float)$manual_ton != 0.0) ? (float)$manual_ton : $total_ton;
+    $final_ton_text = rtrim(rtrim(number_format((float)$final_ton, 2, '.', ''), '0'), '.');
+    if ($final_ton_text === '') $final_ton_text = '0';
 
     $html .= '
             <tr class="total-row">
                 <td colspan="3">TOTAL</td>
-                <td>± ' . $final_ton . ' Ton</td>
+                <td>± ' . e($final_ton_text) . ' Ton</td>
                 <td></td>
             </tr>
             </tbody>
@@ -126,7 +135,7 @@ try {
 
         <!-- Bagian tanda tangan resmi manifest -->
         <div class="signature-section">
-            <div class="signature-date">Semarang,</div>
+            <div class="signature-date">Semarang, ' . e(tgl_indo($h['tanggal'] ?? '')) . '</div>
             <div>Hormat Kami,</div>
             <div class="signature-name">CV. MANUNGGAL</div>
         </div>
@@ -148,13 +157,16 @@ try {
     ob_end_clean();
     
     // Kode di bawah digunakan untuk menyusun nama file PDF yang aman dan memicu download di browser
-    $safe_kapal = preg_replace('/[^a-zA-Z0-9_-]/', '_', $h['kapal'] ?? 'Data');
-    $safe_tanggal = preg_replace('/[^0-9_-]/', '_', $h['tanggal'] ?? date('Y-m-d'));
+    $safe_kapal = preg_replace('/[^a-zA-Z0-9_-]/', '_', (string)($h['kapal'] ?? 'Data'));
+    $safe_tanggal = preg_replace('/[^0-9_-]/', '_', (string)($h['tanggal'] ?? date('Y-m-d')));
+    $safe_kapal = trim($safe_kapal, '_') ?: 'Data';
+    $safe_tanggal = trim($safe_tanggal, '_') ?: date('Y-m-d');
     $filename = "Manifest_{$safe_kapal}_{$safe_tanggal}.pdf";
     $dompdf->stream($filename, ["Attachment" => 1]);
 
-} catch (Exception $e) {
-    ob_end_clean();
-    die("Kesalahan Generate PDF: " . $e->getMessage());
+} catch (\Throwable $e) {
+    if (ob_get_level() > 0) ob_end_clean();
+    http_response_code(500);
+    die("Kesalahan Generate PDF: " . e($e->getMessage()));
 }
 ?>

@@ -44,7 +44,7 @@ $is_admin = !$is_boss;
             </a>
 
             <!-- Menu Riwayat Arsip Manifest -->
-            <a href="data.php" class="nav-link <?= $current_page == 'data.php' ? 'active' : '' ?>">
+            <a href="data.php" class="nav-link <?= in_array($current_page, ['data.php', 'preview_manifest_lama.php'], true) ? 'active' : '' ?>">
                 <span class="nav-icon">📜</span> <span class="nav-text">Riwayat Arsip</span>
             </a>
         </nav>
@@ -74,7 +74,7 @@ $is_admin = !$is_boss;
     </a>
     <?php else: ?>
     <?php $has_active_manifest = !empty($_SESSION['id_manifest']); ?>
-    <a href="<?= $has_active_manifest ? 'input_muatan.php' : 'dashboard.php' ?>" class="bottom-nav-item <?= $current_page == 'input_muatan.php' ? 'active' : '' ?>">
+    <a href="<?= $has_active_manifest ? 'input_muatan.php' : 'dashboard.php' ?>" class="bottom-nav-item <?= in_array($current_page, ['input_muatan.php', 'preview_manifest.php'], true) ? 'active' : '' ?>">
         <span class="bottom-nav-icon">📝</span>
         <span class="bottom-nav-label">Muatan</span>
     </a>

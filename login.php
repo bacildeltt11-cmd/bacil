@@ -24,38 +24,43 @@ if(isset($_SESSION['login_rifqy'])){
 
 // Variabel penampung pesan error jika proses otentikasi login gagal
 $error_msg = '';
+// Menampilkan pesan error yang dikirim dari halaman lain (misal karena belum login)
+if (!empty($_SESSION['error'])) {
+    $error_msg = (string)$_SESSION['error'];
+    unset($_SESSION['error']);
+}
 
 // Kode di bawah digunakan untuk memproses form saat tombol login ditekan (metode POST)
 if(isset($_POST['login'])){
     // Memverifikasi kecocokan token CSRF demi keamanan dari serangan form eksternal
     if (!verify_csrf_token($_POST['csrf_token'] ?? '')) {
-        die("CSRF token validation failed");
-    }
-    
-    // Membersihkan dan mengambil nilai username dan password yang diinputkan user
-    $username = sanitize_string($_POST['username'] ?? '');
-    $password = $_POST['password'] ?? '';
-
-    // Memvalidasi agar username dan password tidak boleh kosong
-    if (empty($username) || empty($password)) {
-        $error_msg = "Username dan Password harus diisi!";
+        $error_msg = "Sesi keamanan tidak valid. Silakan muat ulang halaman.";
     } else {
-        // Mencari data pengguna di MongoDB collection 'pengguna' berdasarkan username
-        $data = findOneDocument("pengguna", [
-            "username" => $username
-        ]);
+        // Membersihkan dan mengambil nilai username dan password yang diinputkan user
+        $username = sanitize_string($_POST['username'] ?? '', 100);
+        $password = is_scalar($_POST['password'] ?? null) ? (string)$_POST['password'] : '';
 
-        // Memverifikasi kecocokan password yang diinput dengan hash password tersimpan (Bcrypt)
-        if($data && password_verify($password, $data->password)){
-            // Memperbarui session ID untuk mencegah serangan session fixation
-            session_regenerate_id(true);
-            // Menyimpan nama role pengguna (Boss / Operator) ke dalam session
-            $_SESSION['login_rifqy'] = $data->nama_pengguna;
-            // Mengalihkan halaman ke dashboard
-            header("Location: dashboard.php");
-            exit;
+        // Memvalidasi agar username dan password tidak boleh kosong
+        if ($username === '' || $username === false || $password === '') {
+            $error_msg = "Username dan Password harus diisi!";
         } else {
-            $error_msg = "Username atau Password Salah!";
+            // Mencari data pengguna di MongoDB collection 'pengguna' berdasarkan username
+            $data = findOneDocument("pengguna", [
+                "username" => $username
+            ]);
+
+            // Memverifikasi kecocokan password yang diinput dengan hash password tersimpan (Bcrypt)
+            if($data && isset($data->password) && password_verify($password, $data->password)){
+                // Memperbarui session ID untuk mencegah serangan session fixation
+                session_regenerate_id(true);
+                // Menyimpan nama role pengguna (Boss / Operator) ke dalam session
+                $_SESSION['login_rifqy'] = $data->nama_pengguna;
+                // Mengalihkan halaman ke dashboard
+                header("Location: dashboard.php");
+                exit;
+            } else {
+                $error_msg = "Username atau Password Salah!";
+            }
         }
     }
 }
@@ -98,7 +103,7 @@ if(isset($_POST['login'])){
         .logo-area p { color: var(--gray); font-size: 13px; margin-top: 6px; }
         .btn-login { width: 100%; min-height: 48px; font-size: 16px; margin-top: 10px; border-radius: 10px; font-weight: 700; }
         .footer-text { margin-top: 25px; font-size: 12px; color: #888; }
-        .alert { background: #ffeded; color: var(--danger); padding: 12px 14px; border-radius: 10px; margin-bottom: 20px; font-size: 14px; border: 1px solid var(--danger); }
+        .login-container .alert { text-align: left; }
         @media (max-width: 480px) {
             .login-container { padding: 28px 20px; border-radius: 16px; }
             .logo-area h1 { font-size: 22px; }
@@ -118,7 +123,7 @@ if(isset($_POST['login'])){
     <!-- Menampilkan kotak peringatan merah jika login gagal -->
     <?php
     if(!empty($error_msg)){
-        echo "<div class='alert'>$error_msg</div>";
+        echo '<div class="alert alert-danger" role="alert">' . e($error_msg) . '</div>';
     }
     ?>
 
@@ -128,17 +133,17 @@ if(isset($_POST['login'])){
         <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
         
         <div class="form-group">
-            <label>Username</label>
-            <input type="text" name="username" class="form-control" placeholder="Masukkan username..." required>
+            <label for="login_username">Username</label>
+            <input type="text" id="login_username" name="username" class="form-control" placeholder="Masukkan username..." autocomplete="username" maxlength="100" required autofocus>
         </div>
 
         <div class="form-group">
-            <label>Password</label>
-            <input type="password" name="password" class="form-control" placeholder="Masukkan password..." required>
+            <label for="login_password">Password</label>
+            <input type="password" id="login_password" name="password" class="form-control" placeholder="Masukkan password..." autocomplete="current-password" required>
         </div>
 
         <!-- Tombol submit untuk memproses verifikasi login -->
-        <button type="submit" name="login" class="btn btn-primary btn-login">Login Sekarang</button>
+        <button type="submit" name="login" value="1" class="btn btn-primary btn-login">Login Sekarang</button>
     </form>
 
     <div class="footer-text">

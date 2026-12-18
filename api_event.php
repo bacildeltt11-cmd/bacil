@@ -3,6 +3,7 @@
 ob_start();
 // Menonaktifkan laporan error bawaan PHP ke output agar tidak merusak format respon JSON
 error_reporting(0);
+ini_set('display_errors', '0');
 
 // Kode di bawah digunakan untuk menghubungkan skrip ke database MongoDB dan memuat fungsi helper
 require_once 'koneksi_mongodb.php';
@@ -18,9 +19,11 @@ header('Content-Type: application/json; charset=utf-8');
 
 // Kode di bawah adalah fungsi helper untuk membersihkan buffer, mengatur status HTTP, dan mengirim data JSON
 function sendJson($data, $code = 200) {
-    ob_end_clean();
+    if (ob_get_level() > 0) {
+        ob_end_clean();
+    }
     http_response_code($code);
-    echo json_encode($data);
+    echo json_encode($data, JSON_UNESCAPED_UNICODE);
     exit;
 }
 
@@ -41,8 +44,8 @@ switch ($method) {
     // Penanganan permintaan GET: Mengambil detail satu jadwal manifest berdasarkan ID
     case 'GET':
         $id = $_GET['id'] ?? null;
-        if (!$id) {
-            sendJson(['error' => 'ID required'], 400);
+        if (!is_valid_object_id($id)) {
+            sendJson(['error' => 'ID tidak valid'], 400);
         }
 
         try {
@@ -64,10 +67,10 @@ switch ($method) {
                         'status' => $arr['status'] ?? 'Menunggu'
                     ]
                 ]);
-            } else {
-                sendJson(['error' => 'Event not found'], 404);
             }
-        } catch (Exception $e) {
+            sendJson(['error' => 'Event not found'], 404);
+        } catch (\Throwable $e) {
+            error_log("API event GET error: " . $e->getMessage());
             sendJson(['error' => 'Server error'], 500);
         }
         break;
@@ -76,7 +79,7 @@ switch ($method) {
     case 'POST':
         // Membaca payload input berupa JSON dari request body
         $input = json_decode(file_get_contents('php://input'), true);
-        if (!$input) $input = $_POST;
+        if (!is_array($input) || empty($input)) $input = $_POST;
 
         // Memvalidasi token CSRF untuk mencegah serangan Cross-Site Request Forgery
         if (!verify_csrf_token($input['csrf_token'] ?? '')) {
@@ -90,64 +93,82 @@ switch ($method) {
             $isEdit = ($action === 'edit_event');
             $id = $isEdit ? ($input['event_id'] ?? null) : null;
 
-            if ($isEdit && !$id) {
-                sendJson(['error' => 'Event ID required'], 400);
+            if ($isEdit && !is_valid_object_id($id)) {
+                sendJson(['error' => 'Event ID tidak valid'], 400);
             }
 
             // Sanitasi dan validasi seluruh data input dari form kalender
-            $kapal = sanitize_string($input['kapal'] ?? '');
-            $tanggal = $input['tanggal'] ?? '';
-            $tujuan = sanitize_string($input['tujuan'] ?? '');
-            $jenis = sanitize_string($input['jenis'] ?? '');
-            $nopol = sanitize_string($input['nopol'] ?? '');
-            $jam = $input['jam'] ?? '';
+            $kapal = sanitize_string($input['kapal'] ?? '', 100);
+            $tanggal = is_string($input['tanggal'] ?? null) ? trim($input['tanggal']) : '';
+            $tujuan = sanitize_string($input['tujuan'] ?? '', 150);
+            $jenis = sanitize_string($input['jenis'] ?? '', 20);
+            $nopol = sanitize_string($input['nopol'] ?? '', 20);
+            $jam = is_string($input['jam'] ?? null) ? trim($input['jam']) : '';
 
             $errors = [];
-            if (empty($kapal)) $errors[] = "Nama kapal harus diisi";
+            if (empty($kapal)) $errors[] = "Nama kapal harus diisi (maksimal 100 karakter)";
             if (empty($tanggal) || !validate_date($tanggal)) $errors[] = "Format tanggal tidak valid";
-            if (empty($tujuan)) $errors[] = "Tujuan harus diisi";
-            if (empty($jenis)) $errors[] = "Jenis kendaraan harus diisi";
-            if (empty($nopol)) $errors[] = "Nomor polisi harus diisi";
-            if (empty($jam)) $errors[] = "Jam berangkat harus diisi";
+            if (empty($tujuan)) $errors[] = "Tujuan harus diisi (maksimal 150 karakter)";
+            if (empty($jenis)) $errors[] = "Jenis kendaraan harus diisi (maksimal 20 karakter)";
+            if (empty($nopol)) $errors[] = "Nomor polisi harus diisi (maksimal 20 karakter)";
+            if (empty($jam) || !preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $jam)) $errors[] = "Jam berangkat harus diisi dengan format yang valid";
 
-            if (empty($errors)) {
-                $data = [
-                    "kapal" => $kapal,
-                    "tanggal" => $tanggal,
-                    "tujuan" => $tujuan,
-                    "jenis" => $jenis,
-                    "nopol" => $nopol,
-                    "jam" => $jam,
-                    "created_by" => "Boss"
-                ];
-
-                // Jika aksi adalah edit, perbarui dokumen manifest yang ada
-                if ($isEdit) {
-                    $result = updateDocument("manifest", ['_id' => new MongoDB\BSON\ObjectId($id)], $data);
-                    sendJson(['success' => true, 'message' => 'Jadwal berhasil diperbarui']);
-                // Jika aksi adalah tambah baru, simpan sebagai dokumen manifest baru di MongoDB
-                } else {
-                    $id = insertDocument("manifest", $data);
-                    if ($id) {
-                        sendJson(['success' => true, 'message' => 'Jadwal berhasil ditambahkan', 'id' => $id]);
-                    } else {
-                        sendJson(['error' => 'Gagal menambahkan jadwal'], 500);
-                    }
-                }
-            } else {
+            if (!empty($errors)) {
                 sendJson(['error' => implode('<br>', $errors)], 400);
             }
+
+            $data = [
+                "kapal" => $kapal,
+                "tanggal" => $tanggal,
+                "tujuan" => $tujuan,
+                "jenis" => $jenis,
+                "nopol" => $nopol,
+                "jam" => $jam
+            ];
+
+            try {
+                if ($isEdit) {
+                    $existing = findOneDocument("manifest", ['_id' => new MongoDB\BSON\ObjectId($id)]);
+                    if (!$existing) {
+                        sendJson(['error' => 'Jadwal tidak ditemukan'], 404);
+                    }
+                    $data['created_by'] = $existing->created_by ?? 'Boss';
+                    updateDocument("manifest", ['_id' => new MongoDB\BSON\ObjectId($id)], ['$set' => $data]);
+                    sendJson(['success' => true, 'message' => 'Jadwal berhasil diperbarui']);
+                } else {
+                    $data['created_by'] = 'Boss';
+                    $newId = insertDocument("manifest", $data);
+                    if ($newId) {
+                        sendJson(['success' => true, 'message' => 'Jadwal berhasil ditambahkan', 'id' => $newId]);
+                    }
+                    sendJson(['error' => 'Gagal menambahkan jadwal'], 500);
+                }
+            } catch (\Throwable $e) {
+                error_log("API event POST error: " . $e->getMessage());
+                sendJson(['error' => 'Gagal menyimpan jadwal karena kesalahan server'], 500);
+            }
         }
 
-        // Penanganan aksi hapus jadwal manifest
+        // Penanganan aksi hapus jadwal manifest (termasuk muatan dan pengembalian stok)
         if ($action === 'delete_event') {
             $event_id = $input['event_id'] ?? null;
-            if (!$event_id) {
-                sendJson(['error' => 'Event ID required'], 400);
+            if (!is_valid_object_id($event_id)) {
+                sendJson(['error' => 'Event ID tidak valid'], 400);
             }
-            $result = deleteDocument("manifest", ['_id' => new MongoDB\BSON\ObjectId($event_id)]);
-            sendJson(['success' => true, 'message' => 'Jadwal berhasil dihapus']);
+            try {
+                $existing = findOneDocument("manifest", ['_id' => new MongoDB\BSON\ObjectId($event_id)]);
+                if (!$existing) {
+                    sendJson(['error' => 'Jadwal tidak ditemukan'], 404);
+                }
+                deleteManifestWithItems($event_id);
+                sendJson(['success' => true, 'message' => 'Jadwal berhasil dihapus']);
+            } catch (\Throwable $e) {
+                error_log("API event delete error: " . $e->getMessage());
+                sendJson(['error' => 'Gagal menghapus jadwal'], 500);
+            }
         }
+
+        sendJson(['error' => 'Aksi tidak valid'], 400);
         break;
 
     // Respon jika metode HTTP tidak diizinkan

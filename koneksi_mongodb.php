@@ -8,6 +8,14 @@ define('KONEKSI_MONGODB_LOADED', true);
 // Kode di bawah digunakan untuk memuat file konfigurasi URI dan nama database
 require_once 'config.php';
 
+// Pastikan konfigurasi koneksi tersedia sebelum membuat Manager MongoDB
+if (empty($mongodb_uri)) {
+    http_response_code(500);
+    header('Content-Type: text/plain; charset=utf-8');
+    echo 'Konfigurasi database belum lengkap. Atur MONGODB_URI pada environment atau file .env.';
+    exit;
+}
+
 // Kode di bawah digunakan untuk menginisialisasi driver client MongoDB Manager
 $client = new MongoDB\Driver\Manager($mongodb_uri);
 
@@ -108,8 +116,13 @@ class MongoDBSessionHandler implements SessionHandlerInterface {
 
 // Kode di bawah digunakan untuk mendaftarkan MongoDBSessionHandler sebagai session save handler sistem jika session belum dimulai
 if (session_status() === PHP_SESSION_NONE) {
-    ini_set('session.cookie_httponly', 1);
-    ini_set('session.use_strict_mode', 0);
+    ini_set('session.cookie_httponly', '1');
+    ini_set('session.use_only_cookies', '1');
+    ini_set('session.use_strict_mode', '1');
+    ini_set('session.cookie_samesite', 'Lax');
+    $isHttpsRequest = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on') ||
+                      (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https');
+    if ($isHttpsRequest) ini_set('session.cookie_secure', '1');
     $sessionHandler = new MongoDBSessionHandler($client, $database);
     session_set_save_handler($sessionHandler, true);
 }
@@ -146,6 +159,59 @@ function deleteDocument($collection, $filter) {
     $bulk->delete($filter);
     $result = $client->executeBulkWrite("{$database}.{$collection}", $bulk);
     return $result->getDeletedCount();
+}
+
+// Daftar nama barang bawaan saat master_barang masih kosong
+function default_master_barang_names() {
+    return ["Alpukat","Apel","Bawang Putih","Bawang Goreng","Bombay","Brambang","Cabe","Emping","Garam","Gula","Jipan","Kacang Hijau","Kacang Tanah","Kemiri","Kentang","Kertas","Ketan","Kol","Krupuk","Kunir","Mangga","Plastik","Rempah","Salak","Sawi","Telur","Tomat","Terong","Wortel","Trasi","Kurma","Keluak","Kacang kupas"];
+}
+
+// Mengisi master_barang dengan daftar default jika collection masih kosong
+function ensureDefaultMasterBarang() {
+    try {
+        if (countDocuments("master_barang", []) > 0) return;
+    } catch (\Throwable $e) {
+        error_log("Gagal memeriksa master_barang: " . $e->getMessage());
+        return;
+    }
+    foreach (default_master_barang_names() as $nama) {
+        try {
+            $existing = findOneDocument("master_barang", ["nama" => $nama]);
+            if (!$existing) {
+                insertDocument("master_barang", ["nama" => $nama, "pcs" => 0]);
+            }
+        } catch (\Throwable $e) {
+            // Abaikan duplikat akibat proses bersamaan
+        }
+    }
+}
+
+// Menyesuaikan stok master barang berdasarkan nama (case-insensitive) secara atomik
+function adjustMasterStockByName($namaBarang, $delta) {
+    if (!is_string($namaBarang) || trim($namaBarang) === '' || (int)$delta === 0) return false;
+    try {
+        $masterObj = findOneDocument("master_barang", [
+            "nama" => new MongoDB\BSON\Regex('^' . preg_quote($namaBarang, '/') . '$', 'i')
+        ]);
+        if (!$masterObj) return false;
+        updateDocument("master_barang", ['_id' => $masterObj->_id], ['$inc' => ['pcs' => (int)$delta]]);
+        return true;
+    } catch (\Throwable $e) {
+        error_log("Gagal menyesuaikan stok master: " . $e->getMessage());
+        return false;
+    }
+}
+
+// Menghapus manifest beserta seluruh muatannya dan mengembalikan stok PCS ke master barang
+function deleteManifestWithItems($manifestId) {
+    if (!is_string($manifestId) || preg_match('/^[a-f0-9]{24}$/i', $manifestId) !== 1) return 0;
+    $muatanDocs = findDocuments("muatan", ["id_manifest" => $manifestId]);
+    foreach ($muatanDocs as $m) {
+        $arr = (array)$m;
+        adjustMasterStockByName($arr['nama_barang'] ?? '', (int)($arr['pcs'] ?? 0));
+    }
+    deleteDocument("muatan", ["id_manifest" => $manifestId]);
+    return deleteDocument("manifest", ['_id' => new MongoDB\BSON\ObjectId($manifestId)]);
 }
 
 // Kode di bawah adalah fungsi pembantu untuk mengambil banyak dokumen (SELECT) dari collection MongoDB
@@ -264,6 +330,7 @@ function createIndexes() {
 if (isset($_GET['init_db']) && $_GET['init_db'] == '1') {
     try {
         ensureBossUserExists();
+        ensureDefaultMasterBarang();
         createIndexes();
         echo "DB Initialized successfully";
         exit;

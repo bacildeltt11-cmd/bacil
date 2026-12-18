@@ -4,8 +4,29 @@
  * Berisi pengaturan koneksi database MongoDB, identitas aplikasi, dan keamanan.
  */
 
-// Kode di bawah digunakan untuk menentukan URI koneksi MongoDB Atlas (diambil dari environment variable atau string default)
-$mongodb_uri = getenv('MONGODB_URI') ?: 'mongodb+srv://bacildeltt11_db_user:MjZXWWtI5XLRhJci@cluster0.c50ple3.mongodb.net/';
+// Memuat variabel lingkungan dari file .env lokal bila belum disediakan server/hosting
+(function () {
+    $envFile = __DIR__ . '/.env';
+    if (!is_file($envFile) || !is_readable($envFile)) return;
+    $lines = @file($envFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+    if (!$lines) return;
+    foreach ($lines as $line) {
+        $line = trim($line);
+        if ($line === '' || $line[0] === '#' || strpos($line, '=') === false) continue;
+        [$key, $value] = array_map('trim', explode('=', $line, 2));
+        if ($key === '') continue;
+        if (strlen($value) >= 2 && (($value[0] === '"' && substr($value, -1) === '"') || ($value[0] === "'" && substr($value, -1) === "'"))) {
+            $value = substr($value, 1, -1);
+        }
+        if (getenv($key) === false && !isset($_ENV[$key]) && !isset($_SERVER[$key])) {
+            putenv($key . '=' . $value);
+            $_ENV[$key] = $value;
+        }
+    }
+})();
+
+// Kode di bawah digunakan untuk menentukan URI koneksi MongoDB (diambil dari environment variable atau .env)
+$mongodb_uri = getenv('MONGODB_URI') ?: '';
 
 // Kode di bawah digunakan untuk menentukan nama database MongoDB yang digunakan oleh aplikasi
 $database = getenv('MONGODB_DB') ?: 'cargo_manifest';

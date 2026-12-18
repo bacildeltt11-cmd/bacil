@@ -17,36 +17,87 @@ if (!isset($_SESSION['login_rifqy'])) {
     exit;
 }
 
-// Kode di bawah digunakan untuk mengecek dan menyimpan parameter ID Manifest dari URL ke dalam session
-if (isset($_GET['id']) && preg_match('/^[a-f0-9]{24}$/', $_GET['id'])) {
-    $_SESSION['id_manifest'] = $_GET['id'];
+// Kode di bawah digunakan untuk menghasilkan token CSRF jika belum ada di session
+if (empty($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 }
 
-// Jika tidak ada ID manifest yang aktif, alihkan kembali ke form input keberangkatan
-if (!isset($_SESSION['id_manifest'])) {
-    header("Location: input_keberangkatan.php");
+// Kode di bawah digunakan untuk mengecek dan menyimpan parameter ID Manifest dari URL ke dalam session
+if (isset($_GET['id']) && $_GET['id'] !== '') {
+    if (!is_scalar($_GET['id']) || !is_valid_object_id((string)$_GET['id'])) {
+        $_SESSION['error'] = 'ID manifest tidak valid.';
+        header("Location: dashboard.php");
+        exit;
+    }
+    $_SESSION['id_manifest'] = (string)$_GET['id'];
+}
+
+// Jika tidak ada ID manifest yang aktif, alihkan kembali ke dashboard
+if (!isset($_SESSION['id_manifest']) || !is_valid_object_id((string)$_SESSION['id_manifest'])) {
+    unset($_SESSION['id_manifest']);
+    $_SESSION['error'] = 'Pilih manifest terlebih dahulu dari Dashboard atau Input Muatan.';
+    header("Location: dashboard.php");
     exit;
 }
 
-$id_manifest = $_SESSION['id_manifest'];
+$id_manifest = (string)$_SESSION['id_manifest'];
+$is_boss = (isset($_SESSION['login_rifqy']) && $_SESSION['login_rifqy'] === 'Boss');
 
 // Kode di bawah digunakan untuk mengambil data header manifest dari MongoDB berdasarkan ID aktif
-$h_obj = findOneDocument("manifest", ['_id' => new MongoDB\BSON\ObjectId($id_manifest)]);
-$h = $h_obj ? (array)$h_obj : [];
+try {
+    $h_obj = findOneDocument("manifest", ['_id' => new MongoDB\BSON\ObjectId($id_manifest)]);
+} catch (\Throwable $e) {
+    $h_obj = null;
+}
+if (!$h_obj) {
+    unset($_SESSION['id_manifest']);
+    $_SESSION['error'] = 'Manifest tidak ditemukan. Silakan pilih jadwal kembali.';
+    header("Location: dashboard.php");
+    exit;
+}
+$h = (array)$h_obj;
 
 // Kode di bawah adalah handler saat tombol 'Selesai ✓' diklik untuk mengubah status manifest menjadi 'Selesai'
-if (isset($_GET['action']) && $_GET['action'] === 'selesai') {
-    if ($h && (!isset($h['status']) || $h['status'] !== 'Selesai')) {
-        updateDocument("manifest", 
-            ['_id' => new MongoDB\BSON\ObjectId($id_manifest)],
-            ['$set' => ['status' => 'Selesai']]
-        );
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'selesai') {
+    if (!verify_csrf_token($_POST['csrf_token'] ?? '')) {
+        $_SESSION['error'] = 'Sesi keamanan tidak valid. Silakan muat ulang halaman.';
+        header("Location: preview_manifest.php");
+        exit;
+    }
+    try {
+        if (!isset($h['status']) || $h['status'] !== 'Selesai') {
+            updateDocument("manifest",
+                ['_id' => new MongoDB\BSON\ObjectId($id_manifest)],
+                ['$set' => ['status' => 'Selesai']]
+            );
+            $_SESSION['success'] = 'Manifest berhasil diselesaikan dan diarsipkan.';
+        } else {
+            $_SESSION['success'] = 'Manifest sudah berstatus Selesai.';
+        }
+    } catch (\Throwable $e) {
+        error_log("Gagal menyelesaikan manifest: " . $e->getMessage());
+        $_SESSION['error'] = 'Gagal mengubah status manifest. Silakan coba lagi.';
+        header("Location: preview_manifest.php");
+        exit;
     }
     // Hapus ID manifest aktif dari session agar form baru berikutnya tidak bercampur
     unset($_SESSION['id_manifest']);
     header("Location: dashboard.php");
     exit;
 }
+
+$status_manifest = (string)($h['status'] ?? 'Menunggu');
+$is_selesai = $status_manifest === 'Selesai';
+$total_ton = 0;
+$muatan_docs = findDocuments("muatan", ["id_manifest" => $id_manifest]);
+foreach ($muatan_docs as $row_obj) {
+    $row_arr = (array)$row_obj;
+    $total_ton += (float)($row_arr['ton'] ?? 0);
+}
+$manual_ton = $h['total_ton_manual'] ?? '';
+$total_ton_display = (is_numeric($manual_ton) && (float)$manual_ton != 0.0) ? (float)$manual_ton : $total_ton;
+$total_ton_text = rtrim(rtrim(number_format((float)$total_ton_display, 2, '.', ''), '0'), '.');
+if ($total_ton_text === '') $total_ton_text = '0';
 ?>
 
 <!DOCTYPE html>
@@ -61,7 +112,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'selesai') {
 /* Kode CSS di bawah menghilangkan watermark header/footer default browser saat mencetak */
 @page {
     size: A4 portrait;
-    margin: 0;
+    margin: 12mm;
 }
 @top-left { content: none; }
 @top-center { content: none; }
@@ -209,14 +260,22 @@ th,td{border:1px solid #000;padding:10px;text-align:center;}
     transform: translateY(-2px);
     box-shadow: 0 6px 18px rgba(16, 185, 129, 0.45);
 }
+.btn-act-success:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+    transform: none;
+}
 
 /* Gaya Cetak Kertas Printer */
 @media print{
     * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-    .actions, .sidebar, .btn-toggle, .top-nav, .mobile-bottom-nav, .table-scroll-hint { display:none !important; }
+    html, body { background: #fff !important; margin: 0 !important; padding: 0 !important; }
+    .layout-wrapper { display: block !important; }
+    .actions, .sidebar, .sidebar-overlay, .btn-toggle, .top-nav, .mobile-bottom-nav, .table-scroll-hint, .content-wrapper > .alert { display:none !important; }
     body { background: #fff !important; padding: 0; }
-    .main-content { padding: 0 !important; }
-    .kertas { box-shadow: none; border: none; padding: 0; width: 100%; max-width: 100%; }
+    .main-content { margin-left: 0 !important; padding: 0 !important; width: 100% !important; }
+    .content-wrapper { padding: 0 !important; }
+    .kertas { box-shadow: none !important; border: none !important; padding: 0 !important; margin: 0 !important; width: 100% !important; max-width: 100% !important; border-radius: 0 !important; }
     .header-box { background: #0a4dbf !important; color: #fff !important; border-radius: 0; }
     .header-box::after { background: linear-gradient(90deg, transparent, #ffcc80, #ffb74d, #ffcc80, transparent) !important; }
     .header-box h2 { color: #ffcc80 !important; }
@@ -244,7 +303,19 @@ th,td{border:1px solid #000;padding:10px;text-align:center;}
         <!-- Memuat navigasi bagian atas -->
         <?php include 'top_nav.php'; ?>
         <div class="content-wrapper">
+<?php
+if (isset($_SESSION['success'])) {
+    echo '<div class="alert alert-success" role="status">' . format_flash($_SESSION['success']) . '</div>';
+    unset($_SESSION['success']);
+}
+if (isset($_SESSION['error'])) {
+    echo '<div class="alert alert-danger" role="alert">' . format_flash($_SESSION['error']) . '</div>';
+    unset($_SESSION['error']);
+}
+?>
 
+<!-- Lembar dokumen pratinjau manifest -->
+<div class="kertas">
 <!-- Kotak dokumen pratinjau manifest -->
 <div class="header-box">
     <h1>CV. MANUNGGAL</h1>
@@ -255,11 +326,12 @@ th,td{border:1px solid #000;padding:10px;text-align:center;}
 <div class="info">
         <div style="display:grid;grid-template-columns:max-content max-content 1fr;gap:5px 10px">
             <div>Nama Kapal</div><div>:</div><div><?= e($h['kapal'] ?? '') ?></div>
-            <div>Tanggal</div><div>:</div><div><?= tgl_indo($h['tanggal'] ?? '') ?></div>
+            <div>Tanggal</div><div>:</div><div><?= e(tgl_indo($h['tanggal'] ?? '')) ?></div>
             <div>Tujuan</div><div>:</div><div><?= e($h['tujuan'] ?? '') ?></div>
             <div>Jenis</div><div>:</div><div><?= e($h['jenis'] ?? '') ?></div>
             <div>Nopol</div><div>:</div><div><?= e($h['nopol'] ?? '') ?></div>
             <div>Jam</div><div>:</div><div><?= e($h['jam'] ?? '') ?> WIB</div>
+            <div>Status</div><div>:</div><div><span style="display:inline-block;padding:2px 10px;border-radius:20px;font-size:12px;font-weight:700;<?= $is_selesai ? 'background:#dcfce7;color:#15803d;border:1px solid #bbf7d0;' : 'background:#fef3c7;color:#b45309;border:1px solid #fde68a;' ?>"><?= $is_selesai ? '✅ Selesai' : '⏳ Menunggu' ?></span></div>
         </div>
 </div>
 
@@ -278,30 +350,22 @@ th,td{border:1px solid #000;padding:10px;text-align:center;}
 <tbody>
     <?php
     $no = 1;
-    $total_ton = 0;
-    // Kode di bawah digunakan untuk mengambil seluruh muatan barang yang terkait dengan manifest ini
-    $muatan_docs = findDocuments("muatan", ["id_manifest" => $id_manifest]);
     foreach($muatan_docs as $row_obj){
         $row = (array)$row_obj;
-        $total_ton += (float)$row['ton'];
     ?>
     <tr>
         <td><?= $no++ ?></td>
-        <td style="text-align:left; padding-left:10px;"><?= e($row['nama_barang']) ?></td>
-        <td><?= e($row['pcs']) ?></td>
-        <td><?= e($row['ton']) ?></td>
-        <td><?= isset($row['volume']) && $row['volume'] ? e($row['volume']) : "-" ?></td>
+        <td style="text-align:left; padding-left:10px;"><?= e($row['nama_barang'] ?? '') ?></td>
+        <td><?= e($row['pcs'] ?? 0) ?></td>
+        <td><?= e($row['ton'] ?? 0) ?></td>
+        <td><?= (isset($row['volume']) && $row['volume'] !== '') ? e($row['volume']) : "-" ?></td>
     </tr>
     <?php } ?>
 </tbody>
 <tfoot>
 <tr class="total-row">
     <td colspan="3">TOTAL</td>
-    <td>± <?php 
-        // Mengutamakan tonase manual jika diisi, jika tidak maka tampilkan hasil hitung sistem
-        $total_ton_display = (isset($h['total_ton_manual']) && $h['total_ton_manual'] != '0' && $h['total_ton_manual'] != '') ? $h['total_ton_manual'] : $total_ton;
-        echo $total_ton_display; 
-    ?> Ton</td>
+    <td>± <?= e($total_ton_text) ?> Ton</td>
     <td></td>
 </tr>
 </tfoot>
@@ -311,17 +375,18 @@ th,td{border:1px solid #000;padding:10px;text-align:center;}
 <!-- Kolom tanda tangan resmi manifest -->
 <div class="footer">
     <div class="footer-content">
-        <div>Semarang, <?= tgl_indo($h['tanggal'] ?? '') ?></div>
+        <div>Semarang, <?= e(tgl_indo($h['tanggal'] ?? '')) ?></div>
         <div class="hormat">Hormat Kami,</div>
         <strong>CV. MANUNGGAL</strong>
     </div>
 </div>
+</div>
 
 <!-- Tombol-tombol aksi di bawah dokumen -->
 <div class="actions">
-    <!-- Tombol kembali ke form input muatan barang -->
-    <a href="input_muatan.php<?= isset($id_manifest) ? '?id=' . urlencode($id_manifest) : '' ?>" class="btn-action-modern btn-act-back">
-        ← Kembali ke Input
+    <!-- Tombol kembali ke form input muatan barang atau dashboard untuk Boss -->
+    <a href="<?= $is_boss ? 'dashboard.php' : 'input_muatan.php?id=' . e($id_manifest) ?>" class="btn-action-modern btn-act-back">
+        ← <?= $is_boss ? 'Kembali ke Dashboard' : 'Kembali ke Input' ?>
     </a>
     <div class="action-buttons-group">
         <!-- Tombol cetak via dialog cetak browser -->
@@ -332,10 +397,14 @@ th,td{border:1px solid #000;padding:10px;text-align:center;}
         <a href="cetak_pdf.php?id=<?= e($id_manifest) ?>" class="btn-action-modern btn-act-pdf">
             📄 Download PDF
         </a>
-        <!-- Tombol konfirmasi finalisasi manifest -->
-        <a href="preview_manifest.php?id=<?= e($id_manifest) ?>&action=selesai" class="btn-action-modern btn-act-success">
-            Selesai ✓
-        </a>
+        <!-- Form konfirmasi finalisasi manifest (POST + CSRF) -->
+        <form method="POST" action="preview_manifest.php" style="margin:0;" onsubmit="return confirm('Selesaikan manifest ini? Status akan diubah menjadi Selesai dan diarsipkan.');">
+            <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
+            <input type="hidden" name="action" value="selesai">
+            <button type="submit" class="btn-action-modern btn-act-success" <?= $is_selesai ? 'disabled' : '' ?>>
+                <?= $is_selesai ? 'Sudah Selesai ✓' : 'Selesai ✓' ?>
+            </button>
+        </form>
     </div>
 </div>
 

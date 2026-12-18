@@ -10,78 +10,102 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-// Kode di bawah digunakan untuk memvalidasi otentikasi login pengguna sebelum memproses API
-if (!isset($_SESSION['login_rifqy'])) {
-    header('Content-Type: application/json');
-    echo json_encode(['status' => 'error', 'message' => 'Unauthorized']);
+// Menetapkan format respon endpoint ini sebagai JSON
+header('Content-Type: application/json; charset=utf-8');
+
+// Helper untuk mengirim respon JSON dengan kode status HTTP yang sesuai
+function respond_json($data, $statusCode = 200) {
+    http_response_code($statusCode);
+    echo json_encode($data, JSON_UNESCAPED_UNICODE);
     exit;
 }
 
-// Kode di bawah digunakan untuk menetapkan format respon endpoint ini sebagai JSON
-header('Content-Type: application/json');
+// Kode di bawah digunakan untuk memvalidasi otentikasi login pengguna sebelum memproses API
+if (!isset($_SESSION['login_rifqy'])) {
+    respond_json(['status' => 'error', 'message' => 'Unauthorized'], 401);
+}
 
-// Kode di bawah digunakan untuk menangkap aksi (action) yang diminta melalui metode GET atau POST
+$is_boss = ($_SESSION['login_rifqy'] === 'Boss');
 $action = $_GET['action'] ?? $_POST['action'] ?? '';
 $method = $_SERVER['REQUEST_METHOD'];
 
-// Kode di bawah digunakan untuk memvalidasi token CSRF pada operasi yang mengubah data (add/delete) via POST
-if (in_array($action, ['add', 'delete']) && $method === 'POST') {
-    if (!verify_csrf_token($_POST['csrf_token'] ?? '')) {
-        echo json_encode(['status' => 'error', 'message' => 'CSRF token invalid']);
-        exit;
-    }
-}
-
-// Kode di bawah digunakan untuk menangani aksi 'get' (mengambil daftar nama master barang)
-if ($action == 'get') {
-    // Mengambil seluruh data barang dari collection master_barang
-    $docs = findDocuments("master_barang", []);
-    $names = [];
+// Aksi baca: mengambil daftar master barang (nama dan stok PCS)
+if ($action === 'get' && $method === 'GET') {
+    ensureDefaultMasterBarang();
+    $docs = findDocuments("master_barang", [], ['sort' => ['nama' => 1]]);
+    $items = [];
     foreach ($docs as $d) {
-        $names[] = ((array)$d)['nama'];
-    }
-    
-    // Kode di bawah digunakan untuk mengembalikan daftar default jika collection master_barang masih kosong
-    if (empty($names)) {
-        $names = ["Alpukat","Apel","Bawang Putih","Bawang Goreng","Bombay","Brambang","Cabe","Emping","Garam","Gula","Jipan","Kacang Hijau","Kacang Tanah","Kemiri","Kentang","Kertas","Ketan","Kol","Krupuk","Kunir","Mangga","Plastik","Rempah","Salak","Sawi","Telur","Tomat","Terong","Wortel","Trasi","Kurma","Keluak","Kacang kupas"];
-    }
-    
-    // Mengirimkan hasil daftar nama barang dalam format JSON
-    echo json_encode($names);
-
-// Kode di bawah digunakan untuk menangani aksi 'add' (menambahkan master barang baru)
-} elseif ($action == 'add') {
-    $nama = $_POST['nama'] ?? ($_GET['nama'] ?? '');
-    if (!empty($nama)) {
-        // Membersihkan string nama barang dari karakter berbahaya
-        $nama = sanitize_string($nama);
-        // Memeriksa apakah nama barang sudah ada di database untuk mencegah duplikasi
-        $exist = findOneDocument("master_barang", ['nama' => $nama]);
-        if (!$exist) {
-            insertDocument("master_barang", ['nama' => $nama]);
-            echo json_encode(['status' => 'success']);
-        } else {
-            echo json_encode(['status' => 'exists']);
+        $arr = (array)$d;
+        if (!empty($arr['nama'])) {
+            $items[] = [
+                'nama' => (string)$arr['nama'],
+                'pcs' => (int)($arr['pcs'] ?? 0)
+            ];
         }
-    } else {
-        echo json_encode(['status' => 'error', 'message' => 'Nama barang required']);
     }
-
-// Kode di bawah digunakan untuk menangani aksi 'delete' (menghapus master barang)
-} elseif ($action == 'delete') {
-    $nama = $_POST['nama'] ?? ($_GET['nama'] ?? '');
-    if (!empty($nama)) {
-        // Membersihkan string nama barang
-        $nama = sanitize_string($nama);
-        // Menghapus data barang dari collection master_barang
-        deleteDocument("master_barang", ['nama' => $nama]);
-        echo json_encode(['status' => 'success']);
-    } else {
-        echo json_encode(['status' => 'error', 'message' => 'Nama barang required']);
-    }
-
-// Kode di bawah digunakan jika parameter aksi yang dikirimkan tidak valid
-} else {
-    echo json_encode(['status' => 'error', 'message' => 'Invalid action']);
+    respond_json($items);
 }
+
+// Aksi yang mengubah data wajib memakai POST, hanya untuk Admin/Operator, dan wajib token CSRF
+if ($action === 'add' || $action === 'delete') {
+    if ($method !== 'POST') {
+        respond_json(['status' => 'error', 'message' => 'Metode tidak diizinkan. Gunakan POST.'], 405);
+    }
+    if ($is_boss) {
+        respond_json(['status' => 'error', 'message' => 'Akses ditolak. Hanya Admin/Operator yang dapat mengubah master barang.'], 403);
+    }
+    if (!verify_csrf_token($_POST['csrf_token'] ?? '')) {
+        respond_json(['status' => 'error', 'message' => 'CSRF token tidak valid.'], 403);
+    }
+}
+
+// Menambahkan master barang baru beserta stok awal PCS
+if ($action === 'add') {
+    $nama = sanitize_string($_POST['nama'] ?? '', 100);
+    $pcsRaw = $_POST['pcs'] ?? 0;
+    $pcs = filter_var($pcsRaw, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+
+    if ($nama === '' || $nama === false) {
+        respond_json(['status' => 'error', 'message' => 'Nama barang wajib diisi (maksimal 100 karakter).'], 422);
+    }
+    if ($pcs === false) {
+        respond_json(['status' => 'error', 'message' => 'Jumlah PCS harus berupa angka bulat 0 atau lebih.'], 422);
+    }
+
+    $regex = new MongoDB\BSON\Regex('^' . preg_quote($nama, '/') . '$', 'i');
+    $exist = findOneDocument("master_barang", ['nama' => $regex]);
+    if ($exist) {
+        respond_json(['status' => 'exists', 'message' => 'Barang sudah terdaftar.'], 409);
+    }
+
+    try {
+        insertDocument("master_barang", ['nama' => $nama, 'pcs' => (int)$pcs]);
+        respond_json(['status' => 'success', 'message' => 'Barang berhasil ditambahkan.', 'data' => ['nama' => $nama, 'pcs' => (int)$pcs]]);
+    } catch (\Throwable $e) {
+        // Menangani kemungkinan duplikat akibat request bersamaan
+        $exist = findOneDocument("master_barang", ['nama' => $regex]);
+        if ($exist) {
+            respond_json(['status' => 'exists', 'message' => 'Barang sudah terdaftar.'], 409);
+        }
+        error_log("Gagal menambah master barang: " . $e->getMessage());
+        respond_json(['status' => 'error', 'message' => 'Gagal menyimpan barang ke database.'], 500);
+    }
+}
+
+// Menghapus master barang berdasarkan nama (hanya POST + CSRF)
+if ($action === 'delete') {
+    $nama = sanitize_string($_POST['nama'] ?? '', 100);
+    if ($nama === '' || $nama === false) {
+        respond_json(['status' => 'error', 'message' => 'Nama barang wajib diisi.'], 422);
+    }
+    $regex = new MongoDB\BSON\Regex('^' . preg_quote($nama, '/') . '$', 'i');
+    $deleted = deleteDocument("master_barang", ['nama' => $regex]);
+    if ($deleted > 0) {
+        respond_json(['status' => 'success', 'message' => 'Barang berhasil dihapus.']);
+    }
+    respond_json(['status' => 'error', 'message' => 'Barang tidak ditemukan.'], 404);
+}
+
+// Respon jika aksi atau metode tidak dikenali
+respond_json(['status' => 'error', 'message' => 'Aksi atau metode tidak valid.'], 400);
 ?>
