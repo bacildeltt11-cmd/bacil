@@ -530,6 +530,8 @@ $button_label = $edit_id ? "Simpan Perubahan" : ($is_boss ? "Simpan Jadwal" : "S
 function dismissMasterModal(modalId) {
     const el = document.getElementById(modalId);
     if (el) el.style.display = 'none';
+    // Pastikan scroll halaman tidak terkunci setelah modal ditutup
+    document.body.style.overflow = '';
     const url = new URL(window.location.href);
     if (url.searchParams.has('modal')) {
         url.searchParams.delete('modal');

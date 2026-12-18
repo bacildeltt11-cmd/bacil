@@ -90,14 +90,18 @@ if ($is_admin && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_b
         header("Location: daftar_barang.php");
         exit;
     }
-    $nama = sanitize_string($_POST['nama_barang'] ?? '');
-    $pcs  = max(0, intval($_POST['pcs'] ?? 0));
-    if (!empty($nama)) {
+    $nama = sanitize_string($_POST['nama_barang'] ?? '', 100);
+    $pcs  = filter_var($_POST['pcs'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+    if ($nama === '' || $nama === false) {
+        $_SESSION['error'] = 'Nama barang tidak valid.';
+    } elseif ($pcs === false) {
+        $_SESSION['error'] = 'Jumlah PCS harus berupa angka bulat 0 atau lebih.';
+    } else {
         $existing = findOneDocument("master_barang", [
-            'nama' => new MongoDB\BSON\Regex('^' . preg_quote($nama) . '$', 'i')
+            'nama' => new MongoDB\BSON\Regex('^' . preg_quote($nama, '/') . '$', 'i')
         ]);
         if ($existing) {
-            updateDocument("master_barang", ['_id' => $existing->_id], ['$set' => ['pcs' => $pcs]]);
+            updateDocument("master_barang", ['_id' => $existing->_id], ['$set' => ['pcs' => (int)$pcs]]);
             $_SESSION['success_msg'] = "PCS untuk barang '$nama' berhasil diubah.";
         } else {
             $_SESSION['error'] = "Barang tidak ditemukan untuk diedit.";
@@ -290,71 +294,117 @@ function showSuccessPopup(message) {
     }, 2000);
 }
 
-// Pengelolaan modal edit stok
+// Pengelolaan modal edit stok, konfirmasi hapus, dan pencarian daftar barang
 (function () {
     var modal = document.getElementById('edit_modal');
-    if (!modal) return;
     var form = document.getElementById('edit_form');
+    var namaInput = document.getElementById('edit_nama_barang');
+    var pcsInput = document.getElementById('edit_pcs');
     var lastFocused = null;
 
     function openModal(nama, pcs, trigger) {
-        if (!form) return;
+        if (!modal || !form) return;
         lastFocused = trigger || document.activeElement;
-        form.querySelector('input[name="nama_barang"]').value = nama;
-        var pcsInput = form.querySelector('input[name="pcs"]');
-        pcsInput.value = pcs;
+        if (namaInput) namaInput.value = nama;
+        if (pcsInput) pcsInput.value = pcs;
         modal.style.display = 'flex';
-        setTimeout(function() { pcsInput.focus(); pcsInput.select(); }, 50);
-    });
-});
-
-// Handler JavaScript untuk menutup modal edit (tombol Batal atau Escape)
-var closeBtn = document.getElementById('edit_close');
-if (closeBtn) {
-    closeBtn.addEventListener('click', function(){
-        document.getElementById('edit_modal').style.display = 'none';
-    });
-}
-document.addEventListener('keydown', function(e) {
-    if (e.key === 'Escape') {
-        var modal = document.getElementById('edit_modal');
-        if (modal) modal.style.display = 'none';
+        setTimeout(function () {
+            if (pcsInput) {
+                pcsInput.focus();
+                pcsInput.select();
+            }
+        }, 50);
     }
-});
 
-// Handler JavaScript untuk fitur pencarian realtime daftar barang
-(function () {
-    var searchInput = document.getElementById('search-barang');
-    if (!searchInput) return;
-    searchInput.addEventListener('input', function (e) {
-        var searchTerm = e.target.value.toLowerCase();
-        var table = document.getElementById('barang-table');
-        if (!table) return;
-        var rows = table.querySelectorAll('tbody tr');
-        var hasVisible = false;
-        rows.forEach(function (row) {
-            var name = row.getAttribute('data-name') || '';
-            if (name.includes(searchTerm)) {
-                row.style.display = '';
-                hasVisible = true;
-            } else {
-                row.style.display = 'none';
+    function closeModal() {
+        if (!modal) return;
+        modal.style.display = 'none';
+        if (lastFocused && typeof lastFocused.focus === 'function') {
+            lastFocused.focus();
+        }
+    }
+
+    // Tombol edit pada tiap baris membuka modal dan mengisi data barang
+    document.querySelectorAll('.btn-edit-barang').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            openModal(this.getAttribute('data-nama') || '', this.getAttribute('data-pcs') || '0', this);
+        });
+    });
+
+    if (modal) {
+        var closeBtn = document.getElementById('edit_close');
+        if (closeBtn) closeBtn.addEventListener('click', closeModal);
+        var closeX = document.getElementById('edit_modal_x');
+        if (closeX) closeX.addEventListener('click', closeModal);
+
+        // Klik area gelap di luar modal menutup modal
+        modal.addEventListener('click', function (e) {
+            if (e.target === modal) closeModal();
+        });
+
+        // Tombol Escape menutup modal
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape' && modal.style.display !== 'none') closeModal();
+        });
+    }
+
+    // Validasi jumlah PCS sebelum form edit dikirim
+    if (form) {
+        form.addEventListener('submit', function (e) {
+            if (!pcsInput) return;
+            var val = pcsInput.value.trim();
+            var num = Number(val);
+            if (val === '' || !isFinite(num) || Math.floor(num) !== num || num < 0) {
+                e.preventDefault();
+                alert('Jumlah PCS harus berupa angka bulat 0 atau lebih.');
+                pcsInput.focus();
             }
         });
-        var emptyMsg = document.getElementById('empty-search-msg');
-        if (!hasVisible && searchTerm !== '') {
-            if (!emptyMsg) {
-                emptyMsg = document.createElement('p');
-                emptyMsg.id = 'empty-search-msg';
-                emptyMsg.className = 'empty-search-msg';
-                table.parentNode.parentNode.appendChild(emptyMsg);
+    }
+
+    // Minta konfirmasi sebelum menghapus barang dari daftar
+    document.querySelectorAll('.delete-barang-form').forEach(function (delForm) {
+        delForm.addEventListener('submit', function (e) {
+            var nama = delForm.getAttribute('data-nama') || 'barang ini';
+            if (!confirm('Hapus "' + nama + '" dari daftar?')) {
+                e.preventDefault();
             }
-            emptyMsg.textContent = 'Barang "' + e.target.value + '" tidak ditemukan.';
-            emptyMsg.style.display = 'block';
-        } else if (emptyMsg) {
-            emptyMsg.style.display = 'none';
-        }
+        });
     });
+
+    // Pencarian realtime daftar barang
+    var searchInput = document.getElementById('search-barang');
+    if (searchInput) {
+        searchInput.addEventListener('input', function (e) {
+            var searchTerm = e.target.value.toLowerCase();
+            var table = document.getElementById('barang-table');
+            if (!table) return;
+            var rows = table.querySelectorAll('tbody tr');
+            var hasVisible = false;
+            rows.forEach(function (row) {
+                var name = row.getAttribute('data-name') || '';
+                if (name.includes(searchTerm)) {
+                    row.style.display = '';
+                    hasVisible = true;
+                } else {
+                    row.style.display = 'none';
+                }
+            });
+            var emptyMsg = document.getElementById('empty-search-msg');
+            if (!hasVisible && searchTerm !== '') {
+                if (!emptyMsg) {
+                    emptyMsg = document.createElement('p');
+                    emptyMsg.id = 'empty-search-msg';
+                    emptyMsg.className = 'empty-search-msg';
+                    table.parentNode.parentNode.appendChild(emptyMsg);
+                }
+                emptyMsg.textContent = 'Barang "' + e.target.value + '" tidak ditemukan.';
+                emptyMsg.style.display = 'block';
+            } else if (emptyMsg) {
+                emptyMsg.style.display = 'none';
+            }
+        });
+    }
 })();
 
 if (window.__barangSuccess) {

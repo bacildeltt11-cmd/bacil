@@ -150,23 +150,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['simpan_database'])) {
     }
 
     // Sanitasi dan validasi data input barang
-    $nama    = sanitize_string($_POST['nama_barang'] ?? '');
-    $pcs_raw = trim((string)($_POST['pcs_barang'] ?? ''));
-    $pcs     = ($pcs_raw === '') ? 0 : filter_var($pcs_raw, FILTER_VALIDATE_INT);
-    $ton     = filter_var($_POST['ton_barang'] ?? 0, FILTER_VALIDATE_FLOAT);
-    $vol     = sanitize_string($_POST['vol_barang'] ?? '');
-
-    $errors = [];
-    if (empty($nama)) {
-        $errors[] = "Nama barang harus diisi";
-    }
-    if ($pcs === false || $pcs < 0) {
-        $errors[] = "PCS harus berupa angka bulat positif";
-    }
-    if ($ton === false || $ton < 0) {
-        $errors[] = "Ton harus berupa angka positif yang valid";
-    }
-
     [$item, $errors] = $parse_item_input();
     if (!empty($errors)) {
         $redirect_muatan('error', implode('<br>', $errors));
@@ -199,13 +182,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['simpan_database'])) {
         }
     }
 
-    // Mengurangi jumlah stok PCS pada master_barang secara otomatis
-    updateDocument("master_barang", ["_id" => $masterObj->_id], [
-        '$set' => ["pcs" => $available_pcs - $pcs]
-    ]);
+    // Menyisipkan data muatan ke collection 'muatan'; kembalikan stok bila gagal
+    try {
+        $muatan_id = insertDocument("muatan", [
+            "id_manifest" => $id_manifest,
+            "nama_barang" => $canonical_nama,
+            "pcs" => $item['pcs'],
+            "ton" => $item['ton'],
+            "volume" => $item['vol']
+        ]);
+        if (!$muatan_id) {
+            throw new \RuntimeException('insertDocument mengembalikan ID kosong');
+        }
+    } catch (\Throwable $e) {
+        if ($item['pcs'] > 0) {
+            try {
+                updateDocument("master_barang", ['_id' => $masterObj->_id], ['$inc' => ['pcs' => $item['pcs']]]);
+            } catch (\Throwable $rollbackError) {
+                error_log("Rollback stok gagal (simpan muatan): " . $rollbackError->getMessage());
+            }
+        }
+        error_log("Gagal menyimpan muatan: " . $e->getMessage());
+        $redirect_muatan('error', 'Gagal menyimpan item muatan ke database. Silakan coba lagi.');
+    }
 
-    header("Location: input_muatan.php");
-    exit;
+    $redirect_muatan('success', 'Item muatan berhasil ditambahkan.');
 }
 
 // ==========================================
@@ -219,22 +220,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_database'])) {
         $redirect_muatan('error', 'Anda tidak bisa mengupdate data karena Boss belum menginputkan jadwal keberangkatan hari ini.');
     }
 
-    $id_edit = $_POST['id_edit'];
-    $nama    = sanitize_string($_POST['nama_barang'] ?? '');
-    $pcs_raw = trim((string)($_POST['pcs_barang'] ?? ''));
-    $pcs     = ($pcs_raw === '') ? 0 : filter_var($pcs_raw, FILTER_VALIDATE_INT);
-    $ton     = filter_var($_POST['ton_barang'] ?? 0, FILTER_VALIDATE_FLOAT);
-    $vol     = sanitize_string($_POST['vol_barang'] ?? '');
+    $id_edit = is_scalar($_POST['id_edit'] ?? null) ? trim((string)$_POST['id_edit']) : '';
+    if (!is_valid_object_id($id_edit)) {
+        $redirect_muatan('error', 'ID item muatan tidak valid.');
+    }
 
-    $errors = [];
-    if (empty($nama)) {
-        $errors[] = "Nama barang harus diisi";
-    }
-    if ($pcs === false || $pcs < 0) {
-        $errors[] = "PCS harus berupa angka bulat positif";
-    }
-    if ($ton === false || $ton < 0) {
-        $errors[] = "Ton harus berupa angka positif yang valid";
+    // Mengambil data muatan lama untuk perhitungan selisih/pengembalian stok
+    $oldMuatan = findOneDocument("muatan", [
+        '_id' => new MongoDB\BSON\ObjectId($id_edit),
+        'id_manifest' => $id_manifest
+    ]);
+    if (!$oldMuatan) {
+        $redirect_muatan('error', 'Item muatan yang akan diperbarui tidak ditemukan pada manifest ini.');
     }
 
     [$item, $errors] = $parse_item_input();
