@@ -221,11 +221,11 @@ foreach ($jadwal_manifest as $m) {
         }
         $end = $end_dt->format('c');
         $id = (string)$m_arr['_id'];
+        // Penentuan warna event kalender: Hijau jika status Selesai atau sudah ada muatan, Merah jika belum ada muatan
         $muatan_count = $muatan_counts_map[$id] ?? 0;
-        // Penentuan warna event kalender: Hijau jika status Selesai, Kuning jika masih Menunggu
-        $is_selesai = (isset($m_arr['status']) && $m_arr['status'] === 'Selesai');
+        $is_selesai = (isset($m_arr['status']) && $m_arr['status'] === 'Selesai') || $muatan_count > 0;
         $status = $is_selesai ? 'Selesai' : 'Menunggu';
-        $color = $is_selesai ? '#10b981' : '#f59e0b';
+        $color = $is_selesai ? '#10b981' : '#ef4444';
         $full_title = 'Manifest ' . ($m_arr['kapal'] ?? '') . ' - ' . ($m_arr['nopol'] ?? '');
         $description = 'Kapal: ' . ($m_arr['kapal'] ?? '') . '\nTujuan: ' . ($m_arr['tujuan'] ?? '') . '\nTanggal: ' . $tgl . '\nJam: ' . $jam . '\nNopol: ' . ($m_arr['nopol'] ?? '') . '\nStatus: ' . $status . '\nMuatan: ' . $muatan_count . ' item';
         $events[] = [
@@ -416,9 +416,9 @@ foreach ($jadwal_manifest as $m) {
             border: 1px solid #a7f3d0;
         }
         .fc-custom-grid-pill.status-menunggu {
-            background: #fffbeb;
-            color: #92400e;
-            border: 1px solid #fde68a;
+            background: #fef2f2;
+            color: #b91c1c;
+            border: 1px solid #fecaca;
         }
         .fc-custom-grid-pill:active {
             transform: scale(0.96);
@@ -516,7 +516,7 @@ foreach ($jadwal_manifest as $m) {
         }
 
         .fc-event-card-mobile.status-menunggu {
-            border-left: 4px solid #f59e0b;
+            border-left: 4px solid #ef4444;
         }
 
         .fc-event-top {
@@ -549,9 +549,9 @@ foreach ($jadwal_manifest as $m) {
         }
 
         .fc-status-pill.status-menunggu {
-            background: #fef3c7;
-            color: #b45309;
-            border: 1px solid #fde68a;
+            background: #fee2e2;
+            color: #b91c1c;
+            border: 1px solid #fecaca;
         }
 
         .fc-event-details {
