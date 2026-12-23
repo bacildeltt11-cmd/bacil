@@ -20,7 +20,7 @@
     font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
 }
 
-body {
+body { 
     background-color: var(--bg-color);
     color: var(--text-color);
 }
@@ -303,7 +303,7 @@ a.btn.disabled {
     border: none;
     border-radius: 10px;
     background: #f1f5f9;
-    color: #475569;
+    color: #2a62b1;
     font-size: 14px;
     font-weight: 700;
     cursor: pointer;
