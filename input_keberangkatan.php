@@ -187,7 +187,8 @@ function insertUniqueMaster($collection, $field, $value) {
 
 // Kode di bawah digunakan untuk memproses CRUD master data (kapal/jenis/nopol) langsung dari modal pop-up
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && (
-    isset($_POST['add_kapal']) || isset($_POST['add_jenis']) ||
+    isset($_POST['add_kapal']) ||
+    isset($_POST['add_jenis']) || isset($_POST['edit_jenis']) || isset($_POST['delete_jenis']) ||
     isset($_POST['add_nopol']) || isset($_POST['edit_nopol']) || isset($_POST['delete_nopol'])
 )) {
     if (!verify_csrf_token($_POST['csrf_token'] ?? '')) {
@@ -215,15 +216,77 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (
 
     // Tambah master jenis kendaraan
     if (isset($_POST['add_jenis'])) {
-        $kode = sanitize_string($_POST['kode'] ?? '');
-        if ($kode) {
-            if (insertUniqueMaster("master_jenis", "kode", $kode)) {
-                $_SESSION['success'] = 'Jenis kendaraan baru berhasil ditambahkan';
-            } else {
-                $_SESSION['error'] = "Jenis kendaraan '$kode' sudah terdaftar.";
+        $kode = sanitize_string($_POST['kode'] ?? '', 20);
+        if ($kode === false) {
+            $_SESSION['error'] = 'Kode jenis kendaraan maksimal 20 karakter.';
+        } elseif ($kode !== '') {
+            $kode = strtoupper($kode);
+            try {
+                if (insertUniqueMaster("master_jenis", "kode", $kode)) {
+                    $_SESSION['success'] = "Jenis kendaraan '$kode' berhasil ditambahkan.";
+                } else {
+                    $_SESSION['error'] = "Jenis kendaraan '$kode' sudah terdaftar.";
+                }
+            } catch (\Throwable $e) {
+                error_log("Gagal tambah master jenis: " . $e->getMessage());
+                $_SESSION['error'] = 'Gagal menambahkan jenis kendaraan. Silakan coba lagi.';
             }
+        } else {
+            $_SESSION['error'] = 'Kode jenis kendaraan tidak boleh kosong.';
         }
-        header("Location: " . keberangkatanUrl($edit_id));
+        header("Location: " . keberangkatanUrl($edit_id, 'jenis'));
+        exit;
+    }
+
+    // Edit master jenis kendaraan
+    if (isset($_POST['edit_jenis'])) {
+        $jenis_id = is_scalar($_POST['jenis_id'] ?? null) ? trim((string)$_POST['jenis_id']) : '';
+        $kode = sanitize_string($_POST['kode'] ?? '', 20);
+        if ($kode === false) {
+            $_SESSION['error'] = 'Kode jenis kendaraan maksimal 20 karakter.';
+        } elseif ($jenis_id !== '' && is_valid_object_id($jenis_id) && $kode !== '') {
+            $kode = strtoupper($kode);
+            try {
+                $oid = new MongoDB\BSON\ObjectId($jenis_id);
+                $dup = findOneDocument("master_jenis", [
+                    '_id' => ['$ne' => $oid],
+                    'kode' => new MongoDB\BSON\Regex('^' . preg_quote($kode) . '$', 'i')
+                ]);
+                if ($dup) {
+                    $_SESSION['error'] = "Jenis kendaraan '$kode' sudah terdaftar.";
+                } else {
+                    updateDocument("master_jenis", ['_id' => $oid], ['$set' => ['kode' => $kode]]);
+                    $_SESSION['success'] = "Jenis kendaraan berhasil diperbarui menjadi '$kode'.";
+                }
+            } catch (\Throwable $e) {
+                error_log("Gagal edit master jenis: " . $e->getMessage());
+                $_SESSION['error'] = 'Gagal memperbarui jenis kendaraan. Silakan coba lagi.';
+            }
+        } elseif ($kode === '') {
+            $_SESSION['error'] = 'Kode jenis kendaraan tidak boleh kosong.';
+        } else {
+            $_SESSION['error'] = 'ID jenis kendaraan tidak valid.';
+        }
+        header("Location: " . keberangkatanUrl($edit_id, 'jenis'));
+        exit;
+    }
+
+    // Hapus master jenis kendaraan
+    if (isset($_POST['delete_jenis'])) {
+        $jenis_id = is_scalar($_POST['jenis_id'] ?? null) ? trim((string)$_POST['jenis_id']) : '';
+        if ($jenis_id !== '' && is_valid_object_id($jenis_id)) {
+            try {
+                $oid = new MongoDB\BSON\ObjectId($jenis_id);
+                deleteDocument("master_jenis", ['_id' => $oid]);
+                $_SESSION['success'] = 'Jenis kendaraan berhasil dihapus dari daftar master.';
+            } catch (\Throwable $e) {
+                error_log("Gagal hapus master jenis: " . $e->getMessage());
+                $_SESSION['error'] = 'Gagal menghapus jenis kendaraan. Silakan coba lagi.';
+            }
+        } else {
+            $_SESSION['error'] = 'ID jenis kendaraan tidak valid.';
+        }
+        header("Location: " . keberangkatanUrl($edit_id, 'jenis'));
         exit;
     }
 
@@ -293,10 +356,17 @@ $kapals = [];
 foreach($master_kapal as $k) { if (!empty($k->nama)) $kapals[] = (string)$k->nama; }
 if(empty($kapals)) { $kapals = ['KM. DHARMA FERRY II', 'KM. DHARMA FERRY III']; }
 
-// Mengambil pilihan daftar master jenis kendaraan dari database
-$master_jenis = findDocuments("master_jenis", []);
+// Mengambil pilihan daftar master jenis kendaraan dari database (termasuk _id untuk keperluan Edit/Hapus)
+$master_jenis = findDocuments("master_jenis", [], ['sort' => ['kode' => 1]]);
+$jenis_items = [];
 $jeniss = [];
-foreach($master_jenis as $j) { if (!empty($j->kode)) $jeniss[] = (string)$j->kode; }
+foreach($master_jenis as $j) {
+    if (!empty($j->kode)) {
+        $kode = (string)$j->kode;
+        $jenis_items[] = ['id' => (string)$j->_id, 'kode' => $kode];
+        $jeniss[] = $kode;
+    }
+}
 if(empty($jeniss)) { $jeniss = ['TB', 'TS']; }
 
 // Mengambil pilihan daftar master nomor polisi dari database (termasuk _id untuk keperluan Edit/Hapus)
@@ -350,21 +420,22 @@ $button_label = $edit_id ? "Simpan Perubahan" : ($is_boss ? "Simpan Jadwal" : "S
         .select-group { display: flex; align-items: center; gap: 8px; }
         .select-group select { flex: 1; }
         .btn-kelola {
-            background: #f1f5f9; color: #0a4dbf; padding: 6px 12px; border-radius: 8px;
+            background: #f1f5f9; color: #0a4dbf; padding: 0 12px; height: 44px; min-width: 44px; border-radius: 8px;
             font-size: 16px; font-weight: 700; border: 1px solid #cbd5e1; cursor: pointer;
-            transition: all 0.2s ease; line-height: 1.2; text-decoration: none;
+            transition: all 0.2s ease; line-height: 1; text-decoration: none;
+            display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
         }
         .btn-kelola:hover { background: #e2e8f0; border-color: #0a4dbf; }
-        .nopol-crud-list {
+        .nopol-crud-list, .jenis-crud-list {
             max-height: 210px; overflow-y: auto; border: 1px solid #e2e8f0;
             border-radius: 10px; background: #f8fafc; margin-top: 10px;
         }
-        .nopol-crud-item {
+        .nopol-crud-item, .jenis-crud-item {
             display: flex; align-items: center; justify-content: space-between;
             padding: 8px 12px; border-bottom: 1px solid #e2e8f0; gap: 8px; font-size: 14px;
         }
-        .nopol-crud-item:last-child { border-bottom: none; }
-        .nopol-crud-actions { display: flex; gap: 6px; align-items: center; }
+        .nopol-crud-item:last-child, .jenis-crud-item:last-child { border-bottom: none; }
+        .nopol-crud-actions, .jenis-crud-actions { display: flex; gap: 6px; align-items: center; }
         .btn-mini-edit, .btn-mini-del {
             padding: 4px 9px; border-radius: 6px; font-size: 12px; font-weight: 600;
             border: none; cursor: pointer;
@@ -377,6 +448,9 @@ $button_label = $edit_id ? "Simpan Perubahan" : ($is_boss ? "Simpan Jadwal" : "S
         @media (max-width: 900px) {
             .form-container, .header-right { width: 100%; }
             .container { flex-direction: column; }
+        }
+        @media (max-width: 768px) {
+            .select-group .btn-kelola { height: 48px; min-width: 48px; padding: 0; border-radius: 10px; }
         }
         @media (max-width: 480px) {
             .header-right { padding: 20px 16px; }
@@ -469,7 +543,9 @@ $button_label = $edit_id ? "Simpan Perubahan" : ($is_boss ? "Simpan Jadwal" : "S
                                     <?php endforeach; ?>
                                 </select>
                                 <button type="button" class="btn-tambah js-open-modal" data-modal="modal-jenis" title="Tambah Jenis Baru" aria-label="Tambah Jenis Kendaraan Baru">+</button>
+                                <button type="button" class="btn-kelola js-open-modal" data-modal="modal-jenis" title="Kelola Jenis Kendaraan (Tambah, Edit, Hapus)" aria-label="Kelola Jenis Kendaraan">⚙️</button>
                             </div>
+                            <small style="color: var(--gray); font-size: 12px; display: block; margin-top: 4px;">Pilih jenis kendaraan dari daftar, atau klik + / ⚙️ untuk tambah, edit, dan hapus.</small>
                         </div>
 
                         <!-- Pilihan Nomor Polisi Kendaraan -->
@@ -610,25 +686,63 @@ function filterNopolList(keyword) {
     </div>
 </div>
 
-<!-- Modal Tambah Jenis Kendaraan Baru -->
+<!-- Modal Kelola Jenis Kendaraan (CRUD: Tambah, Lihat, Edit, Hapus) -->
 <div id="modal-jenis" class="modal-overlay" style="display:none;" onclick="if (event.target === this) dismissMasterModal('modal-jenis')">
-    <div class="modal" onclick="event.stopImmediatePropagation()">
+    <div class="modal" style="width: 500px;" onclick="event.stopImmediatePropagation()">
         <div class="modal-header">
-            <h4 id="modal-jenis-title">🚚 Tambah Jenis Kendaraan Baru</h4>
+            <h4 id="modal-jenis-title">🚚 Kelola Master Jenis Kendaraan</h4>
             <button type="button" class="modal-close-x js-close-modal" aria-label="Tutup modal">✕</button>
         </div>
-        <div class="modal-body">
-            <form method="POST" action="">
+        <div class="modal-body" style="padding: 22px 24px;">
+            <?php if ($flash_success): ?>
+                <div style="padding:10px 14px; background:#d4edda; color:#155724; border-radius:8px; margin-bottom:14px; font-size:13px; border:1px solid #c3e6cb;"><?= e($flash_success) ?></div>
+            <?php endif; ?>
+            <?php if ($flash_error): ?>
+                <div style="padding:10px 14px; background:#f8d7da; color:#721c24; border-radius:8px; margin-bottom:14px; font-size:13px; border:1px solid #f5c6cb;"><?= format_flash($flash_error) ?></div>
+            <?php endif; ?>
+
+            <form method="POST" action="" class="modal-form">
                 <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
-                <div class="form-group">
-                    <label for="modal_jenis_kode">Kode Jenis</label>
-                    <input type="text" id="modal_jenis_kode" name="kode" class="form-control" maxlength="20" placeholder="Contoh: TB / TS / LCT" required>
+                <input type="hidden" id="jenis-id-input" name="jenis_id" value="">
+                <div class="form-group" style="margin-bottom: 10px;">
+                    <label for="jenis-text-input">Kode Jenis Kendaraan</label>
+                    <input type="text" id="jenis-text-input" name="kode" class="form-control" maxlength="20" placeholder="Contoh: TB / TS / LCT / FUSO" required style="margin-bottom: 8px; text-transform: uppercase;">
                 </div>
-                <div class="modal-footer" style="padding-top: 10px; margin-top: 10px;">
-                    <button type="submit" name="add_jenis" class="btn-modal-submit">Simpan Jenis</button>
-                    <a href="javascript:void(0)" onclick="dismissMasterModal('modal-jenis')" class="modal-close">Batal</a>
+                <div style="display: flex; gap: 8px; margin-bottom: 14px;">
+                    <button type="submit" id="jenis-submit-btn" name="add_jenis" value="1" class="btn-modal-submit" style="flex: 1; padding: 11px; border: none; border-radius: 10px; font-size: 14px; font-weight: 700; color: #fff; background: linear-gradient(135deg, #0a4dbf 0%, #1e88e5 100%); cursor: pointer;">Simpan Jenis</button>
+                    <button type="button" id="jenis-cancel-edit" style="display: none; align-items: center; justify-content: center; padding: 11px 14px; border: none; border-radius: 10px; font-size: 13px; font-weight: 600; background: #e2e8f0; color: #475569; cursor: pointer;">Batal Edit</button>
                 </div>
             </form>
+
+            <div style="border-top: 1px solid #e2e8f0; padding-top: 12px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <strong style="font-size: 13px; color: #1e293b;">Daftar Jenis (<?= count($jenis_items) ?>)</strong>
+                    <input type="text" id="jenis-search-input" placeholder="Cari jenis..." style="padding: 6px 10px; font-size: 13px; border: 1px solid #cbd5e1; border-radius: 8px; width: 170px;">
+                </div>
+                <div class="jenis-crud-list">
+                    <?php if (empty($jenis_items)): ?>
+                        <div style="padding: 16px; text-align: center; color: #64748b; font-size: 13px;">Belum ada data master jenis kendaraan.</div>
+                    <?php else: ?>
+                        <?php foreach ($jenis_items as $ji): ?>
+                        <div class="jenis-crud-item" data-jenis="<?= e($ji['kode']) ?>">
+                            <span style="font-weight: 600; color: #0f172a;"><?= e($ji['kode']) ?></span>
+                            <div class="jenis-crud-actions">
+                                <button type="button" class="btn-mini-edit js-edit-jenis" data-jenis-id="<?= e($ji['id']) ?>" data-jenis="<?= e($ji['kode']) ?>">✏️ Edit</button>
+                                <form method="POST" action="" class="js-delete-jenis-form" data-jenis="<?= e($ji['kode']) ?>" style="display: inline; margin: 0;">
+                                    <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
+                                    <input type="hidden" name="jenis_id" value="<?= e($ji['id']) ?>">
+                                    <button type="submit" name="delete_jenis" value="1" class="btn-mini-del">🗑️ Hapus</button>
+                                </form>
+                            </div>
+                        </div>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
+                </div>
+            </div>
+
+            <div class="modal-footer" style="padding: 14px 0 0;">
+                <button type="button" class="modal-close-btn js-close-modal" style="width: 100%;">Tutup</button>
+            </div>
         </div>
     </div>
 </div>
@@ -744,6 +858,40 @@ function filterNopolList(keyword) {
         if (cancelBtn) cancelBtn.style.display = 'inline-flex';
     }
 
+    function resetJenisForm() {
+        var idInput = document.getElementById('jenis-id-input');
+        var textInput = document.getElementById('jenis-text-input');
+        var submitBtn = document.getElementById('jenis-submit-btn');
+        var cancelBtn = document.getElementById('jenis-cancel-edit');
+        if (idInput) idInput.value = '';
+        if (textInput) textInput.value = '';
+        if (submitBtn) {
+            submitBtn.name = 'add_jenis';
+            submitBtn.value = '1';
+            submitBtn.textContent = 'Simpan Jenis';
+        }
+        if (cancelBtn) cancelBtn.style.display = 'none';
+    }
+
+    function startEditJenis(id, kode) {
+        var idInput = document.getElementById('jenis-id-input');
+        var textInput = document.getElementById('jenis-text-input');
+        var submitBtn = document.getElementById('jenis-submit-btn');
+        var cancelBtn = document.getElementById('jenis-cancel-edit');
+        if (idInput) idInput.value = id || '';
+        if (textInput) {
+            textInput.value = kode || '';
+            textInput.focus();
+            if (typeof textInput.select === 'function') textInput.select();
+        }
+        if (submitBtn) {
+            submitBtn.name = 'edit_jenis';
+            submitBtn.value = '1';
+            submitBtn.textContent = 'Simpan Perubahan Jenis';
+        }
+        if (cancelBtn) cancelBtn.style.display = 'inline-flex';
+    }
+
     function closeModal(restoreFocus) {
         if (!activeModal) return;
         activeModal.style.display = 'none';
@@ -759,6 +907,7 @@ function filterNopolList(keyword) {
     function openModal(modal) {
         if (!modal) return;
         if (activeModal) closeModal(false);
+        if (modal.id === 'modal-jenis') resetJenisForm();
         if (modal.id === 'modal-nopol') resetNopolForm();
         lastFocused = document.activeElement;
         modal.style.display = 'flex';
@@ -791,6 +940,41 @@ function filterNopolList(keyword) {
             closeModal(true);
         }
     });
+
+    var cancelEditJenisBtn = document.getElementById('jenis-cancel-edit');
+    if (cancelEditJenisBtn) {
+        cancelEditJenisBtn.addEventListener('click', function () {
+            resetJenisForm();
+            var textInput = document.getElementById('jenis-text-input');
+            if (textInput) textInput.focus();
+        });
+    }
+
+    document.querySelectorAll('.js-edit-jenis').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            startEditJenis(this.getAttribute('data-jenis-id'), this.getAttribute('data-jenis'));
+        });
+    });
+
+    document.querySelectorAll('.js-delete-jenis-form').forEach(function (form) {
+        form.addEventListener('submit', function (e) {
+            var kode = this.getAttribute('data-jenis') || '';
+            if (!window.confirm('Hapus jenis kendaraan "' + kode + '" dari daftar master?')) {
+                e.preventDefault();
+            }
+        });
+    });
+
+    var jenisSearch = document.getElementById('jenis-search-input');
+    if (jenisSearch) {
+        jenisSearch.addEventListener('input', function () {
+            var q = this.value.toLowerCase();
+            document.querySelectorAll('.jenis-crud-item').forEach(function (row) {
+                var val = (row.getAttribute('data-jenis') || '').toLowerCase();
+                row.style.display = val.indexOf(q) !== -1 ? 'flex' : 'none';
+            });
+        });
+    }
 
     var cancelEditBtn = document.getElementById('nopol-cancel-edit');
     if (cancelEditBtn) {
