@@ -9,7 +9,7 @@ require_once 'functions.php';
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
-
+ 
 // Menetapkan format respon endpoint ini sebagai JSON
 header('Content-Type: application/json; charset=utf-8');
 

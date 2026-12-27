@@ -135,6 +135,7 @@ if (!empty($_GET['tgl_mulai']) && !empty($_GET['tgl_selesai'])) {
                         <tbody>
                             <?php
                             $no = 1;
+                             
                             // Kode di bawah digunakan untuk mengambil dokumen manifest dari MongoDB terurut dari yang paling baru
                             $docs = findDocuments("manifest", $filter, ['sort' => ['_id' => -1]]);
                             
